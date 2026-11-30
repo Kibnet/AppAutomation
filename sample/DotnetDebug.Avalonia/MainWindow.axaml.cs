@@ -71,6 +71,12 @@ public partial class MainWindow : Window
             return;
         }
         DataContext = _viewModel;
+        if (Environment.GetEnvironmentVariable(GridSortFixture.EnvironmentVariable) is { Length: > 0 } gridSortStart)
+        {
+            var sortTab = GridSortFixture.CreateTab(gridSortStart);
+            MainTabs.Items.Add(sortTab);
+            MainTabs.SelectedItem = sortTab;
+        }
         if (Environment.GetEnvironmentVariable(NamedItemSurfaceFixture.EnvironmentVariable) == "1")
         {
             var namedItemsTab = NamedItemSurfaceFixture.CreateTab();

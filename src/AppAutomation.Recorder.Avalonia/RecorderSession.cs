@@ -152,7 +152,7 @@ internal sealed partial class RecorderSession :
         _persistence = new RecorderPersistenceCoordinator(
             CapturePersistenceSnapshot,
             () => _journal.ContentRevision,
-            () => !_isDisposed && _state == RecorderSessionState.Recording,
+            CanAutosaveCurrentCapture,
             token => PersistSnapshotAsync(AuthoringSaveKind.Autosave, outputDirectory: null, token),
             PublishPersistenceChange,
             () => PublishPersistenceChange());
@@ -372,6 +372,8 @@ internal sealed partial class RecorderSession :
         }
 
         _state = RecorderSessionState.Recording;
+        _gridSortPress = null;
+        _confirmedGridSortTail = null;
         ResetNamedItemPresses();
         InvalidatePresenterTimeTransaction();
         ReconcilePresenterTimeTransaction();
@@ -403,6 +405,7 @@ internal sealed partial class RecorderSession :
         InvalidatePresenterTimeTransaction();
         ClearPendingCopiedValuePaste();
         ResetGridSelectionGesture();
+        ReconcileGridSortCaptures();
         FlushPendingState();
         _textEditInputTarget = null;
         _pendingCatalogGridEdit = null;
@@ -417,6 +420,7 @@ internal sealed partial class RecorderSession :
         _completedGeneratedValueText = null;
         _lastSpatialCaptureTarget = null;
         _state = RecorderSessionState.Off;
+        _gridSortPress = null;
         ResetNamedItemPresses();
         SetStatus("Recording stopped.", RecorderValidationStatus.Valid);
     }
@@ -450,6 +454,7 @@ internal sealed partial class RecorderSession :
         _completedGeneratedValueInput = null;
         _completedGeneratedValueText = null;
         _journal.Clear();
+        ResetGridSortCapture();
         ResetNamedItemPresses();
         _selectorResolver.ClearPresenterTimeSources();
         _journal.ClearMoveHistory();
@@ -588,6 +593,7 @@ internal sealed partial class RecorderSession :
         }
 
         _lifetimeCancellation.Cancel();
+        ResetGridSortCapture();
         InvalidatePresenterTimeTransaction();
         CancelTargetSelectionCore();
         ClearPendingCopiedValuePaste();
@@ -1580,6 +1586,7 @@ internal sealed partial class RecorderSession :
     {
         _lastSpatialCaptureTarget = null;
         _pressedHotkeyKeys.Clear();
+        _gridSortPress = null;
         ResetNamedItemPresses();
     }
 
@@ -1803,6 +1810,7 @@ internal sealed partial class RecorderSession :
         BeginPointerGesture();
         var source = e.Source as Control;
         var namedItemPress = ObserveNamedItemPress(source, e);
+        var gridSortPress = ObserveGridSortPress(source, e);
         if (_targetSelectionMode == RecorderTargetSelectionMode.None && HandlePresenterTimeInput(source))
         {
             RememberSpatialCaptureTarget(source, e);
@@ -1856,7 +1864,7 @@ internal sealed partial class RecorderSession :
         CommitPendingCatalogGridEditIfSwitchingTo(control);
         RegisterPointerInput(control);
 
-        if (!namedItemPress && FindAncestorOrSelf<Button>(source) is null)
+        if (!namedItemPress && !gridSortPress && FindAncestorOrSelf<Button>(source) is null)
         {
             var gestureSource = source ?? control;
             var point = e.GetCurrentPoint(GetPointerPositionRoot(source));
@@ -1880,6 +1888,7 @@ internal sealed partial class RecorderSession :
 
     private void OnPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
+        CompleteGridSortGesture(e);
         if (_targetSelectionMode == RecorderTargetSelectionMode.None
             || _pendingTargetSelectionControl is null)
         {
@@ -1916,6 +1925,7 @@ internal sealed partial class RecorderSession :
 
     private void OnPointerMoved(object? sender, PointerEventArgs e)
     {
+        ObserveGridSortMovement(e);
         var source = e.Source as Control;
         _lastHoveredControl = ResolveInteractionOwner(source);
         RememberSpatialCaptureTarget(source, e);
@@ -5900,7 +5910,8 @@ internal sealed partial class RecorderSession :
 
     private void RequestAutosaveIfRecording()
     {
-        if (_state == RecorderSessionState.Recording) _persistence.RequestAutosave();
+        if (_state == RecorderSessionState.Recording && !HasUnconfirmedGridSort())
+            _persistence.RequestAutosave();
     }
 
     private async Task<RecorderSaveResult> PersistSnapshotAsync(
@@ -5929,7 +5940,11 @@ internal sealed partial class RecorderSession :
             }
 
             saved = result.Success;
-            if (saved) _persistence.MarkSaved(snapshot.ContentRevision);
+            if (saved)
+            {
+                if (_gridSortRevisionToSave <= snapshot.ContentRevision) _gridSortRevisionToSave = null;
+                _persistence.MarkSaved(snapshot.ContentRevision);
+            }
             ApplySaveResult(result);
             return result;
         }
@@ -5952,6 +5967,7 @@ internal sealed partial class RecorderSession :
     private RecordedStep RevalidateStep(
         RecordedStep step, Control? source = null, bool useCapturedSelectorValidation = false)
     {
+        if (step.IsUnconfirmedGridSort) return step;
         step = RecorderJournal.RestoreValidationBeforeGraphError(step);
         if (step.ActionKind == RecordedActionKind.SetMultiItemSpinnerValue
             && step.ValidationStatus == RecorderValidationStatus.Invalid
@@ -6077,6 +6093,11 @@ internal sealed partial class RecorderSession :
         if (step.ActionKind == RecordedActionKind.DoubleClickNamedItem)
         {
             return $"Double-click '{step.StringValue}' in {step.Control.ProposedPropertyName}";
+        }
+
+        if (step.ActionKind == RecordedActionKind.SortGridByColumn && step.SortDirection is { } sortDirection)
+        {
+            return $"Sort {step.Control.ProposedPropertyName}.{step.StringValue} {sortDirection}";
         }
 
         if (step.ActionKind == RecordedActionKind.CaptureCopiedValue)

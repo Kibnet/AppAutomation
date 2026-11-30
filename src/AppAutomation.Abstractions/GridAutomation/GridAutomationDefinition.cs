@@ -48,6 +48,41 @@ public sealed record GridAutomationDefinition
     /// <summary>Gets the public structural metadata of real grid headers.</summary>
     public GridHeaderContextDefinition HeaderContext { get; private init; } = new();
 
+    /// <summary>Optional exact sorting contract. Legacy sort actions do not require it.</summary>
+    public GridSortParts? Sorting { get; private init; }
+
+    /// <summary>Enables exact sorting using real column headers and one scoped ItemStatus publisher.</summary>
+    public GridAutomationDefinition WithSorting(
+        string scopeAutomationId, string statusAutomationId, params string[] sortableColumnKeys)
+    {
+        var scope = NormalizeRequired(scopeAutomationId, nameof(scopeAutomationId));
+        var status = NormalizeRequired(statusAutomationId, nameof(statusAutomationId));
+        if (scope == status
+            || (CaptureLocatorKind == UiLocatorKind.AutomationId && status == CaptureLocatorValue)
+            || (RuntimeLocatorKind == UiLocatorKind.AutomationId && status == RuntimeLocatorValue))
+            throw new ArgumentException("The sort status must be separate from the grid and its scope.", nameof(statusAutomationId));
+        ArgumentNullException.ThrowIfNull(sortableColumnKeys);
+        var keys = NormalizeDistinct(sortableColumnKeys, nameof(sortableColumnKeys));
+        ValidateSortColumns(keys, Columns, nameof(sortableColumnKeys));
+        return this with { Sorting = new GridSortParts(scope, status, keys) };
+    }
+
+    internal GridSortTarget ResolveSortTarget(string columnKey)
+    {
+        if (Sorting is not { } sort)
+            throw new NotSupportedException($"Grid '{PagePropertyName}' does not declare exact sorting.");
+        if (!sort.ColumnKeys.Contains(columnKey, StringComparer.Ordinal) || FindColumn(columnKey) is not { } column)
+            throw new InvalidOperationException($"Grid '{PagePropertyName}' does not declare '{columnKey}' as a sortable column.");
+        return new GridSortTarget(column.LogicalName, GridHeaderSelector.Column(column.SourceFieldName),
+            HeaderContext.RuntimeAddressProperty);
+    }
+
+    private static void ValidateSortColumns(IReadOnlyList<string> keys, IReadOnlyList<GridColumnDefinition> columns, string paramName)
+    {
+        if (keys.Count == 0 || keys.Any(key => !columns.Any(column => column.LogicalName == key && !column.IsObjectKey)))
+            throw new ArgumentException("Declare at least one sortable column by its configured logical key.", paramName);
+    }
+
     public GridAutomationDefinition WithHeaderContext(GridHeaderContextDefinition context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -100,6 +135,8 @@ public sealed record GridAutomationDefinition
     {
         ArgumentNullException.ThrowIfNull(columns);
         var validated = ValidateColumns(columns);
+        if (Sorting is { } sort)
+            ValidateSortColumns(sort.ColumnKeys, validated, nameof(columns));
         if (RowIdentityColumns.Count > 0)
         {
             var knownColumns = validated

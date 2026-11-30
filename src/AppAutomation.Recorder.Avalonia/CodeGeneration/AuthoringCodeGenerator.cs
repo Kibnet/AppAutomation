@@ -244,6 +244,9 @@ internal sealed class AuthoringCodeGenerator
         }
 
         var activeSteps = steps.Where(static step => !step.IsIgnored).ToArray();
+        if (activeSteps.FirstOrDefault(static step => step.IsUnconfirmedGridSort) is { } unconfirmedSort)
+            return RecorderSaveResult.Failed(unconfirmedSort.ValidationMessage
+                ?? "A grid sort has not been confirmed. Wait for its page, remove the step or record it again.");
         var activeGraphValidation = RecorderScenarioGraphValidator.Validate(activeSteps);
         if (!activeGraphValidation.Success)
         {

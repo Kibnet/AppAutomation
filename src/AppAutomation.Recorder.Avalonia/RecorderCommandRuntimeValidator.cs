@@ -226,6 +226,7 @@ internal sealed class RecorderCommandRuntimeValidator
                 .Concat(RequireNoGridTargetColumn(step, target)),
             RecordedActionKind.SelectGridRows => ValidateGridUserAction(step, target)
                 .Concat(RequireGridRowSet(step, target)),
+            RecordedActionKind.SortGridByColumn when step.SortDirection.HasValue => ValidateExactGridSort(step, target),
             RecordedActionKind.SortGridByColumn => ValidateGridUserAction(step, target)
                 .Concat(RequireString(step, target, allowEmpty: false, "grid column name")),
             RecordedActionKind.ScrollGridToEnd => ValidateGridUserAction(step, target),
@@ -627,6 +628,21 @@ internal sealed class RecorderCommandRuntimeValidator
                 MatchesGridTarget(step.Control, hint.TargetGridLocatorValue, hint.TargetGridLocatorKind))
             || _recorderOptions.GridEditHints.Any(hint =>
                 MatchesGridTarget(step.Control, hint.TargetGridLocatorValue, hint.TargetGridLocatorKind));
+    }
+
+    private IEnumerable<RecorderRuntimeValidationFinding> ValidateExactGridSort(
+        RecordedStep step, RecorderRuntimeValidationTarget target)
+    {
+        foreach (var finding in ValidateControlType(step, target, UiControlType.Grid))
+            yield return finding;
+        if (step.SortDirection is not { } direction || !Enum.IsDefined(direction) || step.StringValue is not { } columnKey
+            || !_recorderOptions.GridAutomation.Any(definition =>
+                MatchesGridTarget(step.Control, definition.RuntimeLocatorValue, definition.RuntimeLocatorKind)
+                && definition.Sorting?.ColumnKeys.Contains(columnKey, StringComparer.Ordinal) == true))
+        {
+            yield return Invalid(target, "exact-grid-sort-not-configured",
+                "Exact grid sorting requires a configured sortable column and a confirmed direction.");
+        }
     }
 
     private static IEnumerable<RecorderRuntimeValidationFinding> ValidateMenuItemInvocation(

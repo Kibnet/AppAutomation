@@ -58,7 +58,7 @@ public sealed class GridAutomationAdapter : IUiControlAdapter
         var grid = innerResolver.Resolve<IGridControl>(runtimeDefinition);
         var columns = GridAutomationColumnResolver.Resolve(grid, _definition);
 
-        return grid switch
+        ConfiguredGridControl configured = grid switch
         {
             IGridUserActionControl actionGrid when grid is IEditableGridControl editableGrid =>
                 new ConfiguredActionEditableGridControl(
@@ -90,5 +90,8 @@ public sealed class GridAutomationAdapter : IUiControlAdapter
                 columns,
                 _catalogFingerprint)
         };
+        if (_definition.Sorting is not null)
+            configured.ResolveSortRuntime = () => innerResolver.Resolve<IGridSortRuntime>(runtimeDefinition);
+        return configured;
     }
 }

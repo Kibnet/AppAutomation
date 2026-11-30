@@ -7,7 +7,8 @@ internal class ConfiguredGridControl :
     IGridColumnMetadataControl,
     IGridLogicalColumnMetadataControl,
     IGridAutomationCatalogControl,
-    IGridHeaderValueControl
+    IGridHeaderValueControl,
+    IGridExactSortControl
 {
     private readonly IEditableGridControl? _editableGrid;
     private readonly IGridUserActionControl? _actionGrid;
@@ -64,6 +65,16 @@ internal class ConfiguredGridControl :
     protected IGridControl Inner { get; }
 
     protected GridAutomationDefinition Definition { get; }
+
+    internal Func<IGridSortRuntime>? ResolveSortRuntime { get; set; }
+
+    void IGridExactSortControl.EnsureSort(string columnKey, GridSortDirection direction, UiOperationTimeoutBudget budget)
+    {
+        var target = Definition.ResolveSortTarget(columnKey);
+        var runtime = ResolveSortRuntime?.Invoke()
+            ?? throw new NotSupportedException($"Grid '{Definition.PagePropertyName}' has no exact sort runtime.");
+        runtime.EnsureSort(Definition.Sorting!, target, direction, budget);
+    }
 
     public string AutomationId => Inner.AutomationId;
 

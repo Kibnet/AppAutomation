@@ -105,11 +105,12 @@ public static class DesktopPointer
     }
 
     internal static void ClickAt(Func<AutomationElement> target, Func<AutomationElement, Point> resolvePoint,
-        PointerClickOptions options, AutomationElement initialTarget, Action validateBeforePress)
+        PointerClickOptions options, AutomationElement initialTarget, Action validateBeforePress,
+        string reason = "named surface double click")
     {
         // A point supplied by semantic bounds must be proved again before each press, not recovered
         // by clicking through an obstruction or by treating the surface's center as the target.
-        ClickCore(target, options, null, resolvePoint, default, "named surface double click", initialTarget,
+        ClickCore(target, options, null, resolvePoint, default, reason, initialTarget,
             hasFreshIntent: false, validateBeforePress: validateBeforePress).GetAwaiter().GetResult();
     }
 
