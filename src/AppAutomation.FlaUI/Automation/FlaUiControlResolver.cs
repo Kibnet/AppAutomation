@@ -307,6 +307,11 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                         $"Time-picker button '{definition.PropertyName}' cannot be cast to '{typeof(TControl).FullName}'.");
         }
 
+        if (typeof(TControl) == typeof(IGridSortRuntime))
+        {
+            return (TControl)(object)new FlaUiGridSortRuntime(_window, FindElement(definition), () => FindElement(definition));
+        }
+
         if (typeof(TControl) == typeof(IMultiSelectItemsControl))
         {
             return (TControl)(object)new FlaUiMultiSelectItemsControl(FindElement(definition));

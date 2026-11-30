@@ -263,6 +263,10 @@ internal static class RecorderStatementEmitter
                 throw new InvalidOperationException("SelectGridRow requires a stable named row selector."),
             RecordedActionKind.SelectGridRows =>
                 $"Page.SelectGridRows(static page => page.{propertyName}, {FormatGridSelectedRows(step, rowVariables)});",
+            RecordedActionKind.SortGridByColumn when step.IsUnconfirmedGridSort =>
+                "// Grid sort direction and first page have not been confirmed.",
+            RecordedActionKind.SortGridByColumn when step.SortDirection is { } direction =>
+                $"Page.SortGridByColumn(static page => page.{propertyName}, \"{EscapeString(step.StringValue ?? string.Empty)}\", GridSortDirection.{direction});",
             RecordedActionKind.SortGridByColumn => $"Page.SortGridByColumn(static page => page.{propertyName}, \"{EscapeString(step.StringValue ?? string.Empty)}\");",
             RecordedActionKind.ScrollGridToEnd => $"Page.ScrollGridToEnd(static page => page.{propertyName});",
             RecordedActionKind.CopyGridCell => HasNamedGridRow(step)

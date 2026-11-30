@@ -118,10 +118,17 @@ public sealed class GridColumnMetadataAdapter : IUiControlAdapter
         return result;
     }
 
-    private class GridWithColumns : IGridControl, IGridColumnMetadataControl
+    private class GridWithColumns : IGridControl, IGridColumnMetadataControl, IGridExactSortControl
     {
         protected readonly IGridControl Inner;
         private readonly Dictionary<string, int> _columnIndexes;
+
+        void IGridExactSortControl.EnsureSort(string columnKey, GridSortDirection direction, UiOperationTimeoutBudget budget)
+        {
+            if (Inner is not IGridExactSortControl sort)
+                throw new NotSupportedException($"Grid '{AutomationId}' does not expose exact sorting.");
+            sort.EnsureSort(columnKey, direction, budget);
+        }
 
         public GridWithColumns(IGridControl inner, string[] columnNames)
         {

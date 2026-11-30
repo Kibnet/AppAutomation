@@ -214,6 +214,11 @@ public sealed partial class HeadlessControlResolver : IUiControlResolver, IUiArt
             return ResolveConfiguredTimePicker<TControl>(definition);
         }
 
+        if (typeof(TControl) == typeof(IGridSortRuntime))
+        {
+            return (TControl)(object)new HeadlessGridSortRuntime(FindElement(definition));
+        }
+
         if (typeof(TControl) == typeof(IMultiSelectItemsControl))
         {
             return (TControl)(object)new HeadlessMultiSelectItemsControl(FindElement(definition));

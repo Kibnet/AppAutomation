@@ -573,6 +573,10 @@ internal sealed record RecordedStep(
 {
     public IReadOnlyList<RecordedGridRowCondition>? GridRowConditions { get; init; }
 
+    public GridSortDirection? SortDirection { get; init; }
+
+    public bool IsUnconfirmedGridSort { get; init; }
+
     public IReadOnlyList<RecordedGridSelectionRow>? GridSelectedRows { get; init; }
 
     public RecorderGridRowSourceMode GridRowSourceMode { get; init; }

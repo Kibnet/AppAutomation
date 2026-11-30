@@ -78,6 +78,22 @@ Each peer exposes its enabled state, offscreen state, and current viewport-clipp
 
 Recorder stores the root locator and full name only. Matching is exact after trimming, ignoring case. Missing or ambiguous names and incomplete metadata fail before any press. See the [drawn sample](../../sample/DotnetDebug.Avalonia/NamedItemSurfaceFixture.cs) for a publisher.
 
+## 7. Exact grid sorting
+
+```csharp
+var grid = GridAutomationDefinition.ByAutomationIds("ProductsGrid", "ProductsGrid", "ProductsGrid")
+    .WithColumns(GridColumnDefinition.Auto("UpdatedAt").AtRuntime("Last update"))
+    .WithSorting("ProductsPane", "ProductsSortStatus", "UpdatedAt");
+
+Page.SortGridByColumn(static page => page.ProductsGrid, "UpdatedAt", GridSortDirection.Descending);
+```
+
+Use the same catalog in Recorder, Headless and FlaUI. On the real sortable header publish `GridHeaderSelector.Column(sourceField).ToAutomationValue()` through the configured header address property (default: `ItemStatus`). An exact `AutomationId` equal to the source field also works on a real column header. The header caption stays unchanged. Declare only columns the ordinary handler can sort.
+
+Keep one accessible status element in the configured ancestor of the grid, including during loading and when the result is empty. Publish `GridSortStatus.ToAutomationValue()` on that element's `ItemStatus`, **not** on the grid's row-selection metadata. Use logical catalog keys for the selected and activated columns. Keep each sort version's activation key unchanged; use null when restoring layout rather than handling a header click. A new filter/search intent invalidates the old page as soon as it is queued. Expose `Ready` only after the current request's first page is applied (`AppliedRequestVersion == RequestVersion`); publish `Failed` on failure, not a ready snapshot with old data.
+
+The application still handles the real header click and saves its normal layout. A local grid may use the same contract with its applied native sort descriptors and committed view. The automation does not sort local rows, change filters or use the indicator as proof of server data. If the requested sort and its page are already current, no input is sent. The overload without a direction keeps its original contract. See [the paged sample](../../sample/DotnetDebug.Avalonia/GridSortFixture.cs).
+
 ---
 
 <a id="русская-версия"></a>
@@ -150,3 +166,11 @@ Assert'ы должны опираться на пользовательское 
 Контрол публикует явный `AutomationId` и `AutomationProperties.ItemStatus` через `NamedItemSurfaceMetadata.Format(числоЦелей, ревизия)`. Его automation peer отдаёт прямых детей `ListItem` для **всех** доступных в текущей выборке целей, включая невидимые. У каждой цели свой стабильный `AutomationId`, полный `Name`, признак видимости и границы фактической зоны клика с учётом viewport. При изменении выборки обновляйте число, ревизию и список peers; при прокрутке обновляются только геометрия и видимость. `BringIntoViewCore` цели использует штатную прокрутку, обычный обработчик двойного клика по-прежнему открывает элемент.
 
 Имя сравнивается целиком, без учёта регистра и внешних пробелов. Если имя отсутствует, относится к двум целям или опубликован неполный список, команда не кликает. Пример реализации — [рисованная поверхность стенда](../../sample/DotnetDebug.Avalonia/NamedItemSurfaceFixture.cs).
+
+## 7. Сортировка с заданным направлением
+
+В общем каталоге задайте `WithSorting("ProductsPane", "ProductsSortStatus", "UpdatedAt")`: первый ID — общий визуальный предок таблицы и статуса, второй — отдельный элемент состояния, третий — логический ключ сортируемого столбца. На **настоящем заголовке** опубликуйте стабильный адрес `GridHeaderSelector.Column(sourceField).ToAutomationValue()` (по умолчанию в `ItemStatus`), сохранив его подпись.
+
+На статусном элементе публикуйте `GridSortStatus.ToAutomationValue()`. При ручном клике увеличьте версию сортировки и укажите логический ключ нажатого заголовка; при восстановлении раскладки ключ нажатия отсутствует. Версии запроса и применённой страницы различаются до фактической загрузки. `Ready` означает, что применился текущий ответ, в том числе пустой. Отложенное изменение фильтра или поиска сразу делает прежний снимок неактуальным.
+
+Recorder сохраняет `Page.SortGridByColumn(static page => page.ProductsGrid, "UpdatedAt", GridSortDirection.Descending)`. Headless и FlaUI используют штатный клик и подтверждение страницы; корректная текущая сортировка не вызывает кликов и записей настроек. Старый вызов без направления не меняется. Реализация публикации показана на [стенде с пагинацией](../../sample/DotnetDebug.Avalonia/GridSortFixture.cs).
