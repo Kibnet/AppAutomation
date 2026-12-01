@@ -13,21 +13,38 @@ internal static class ListItemCaptionReader
 {
     public static T ReadSnapshot<T>(ItemsControl itemsControl, Func<Func<int, string?>, T> read,
         int timeoutMs = 5000) =>
-        ReadSnapshotCore(itemsControl, (readCaption, _) => read(readCaption), timeoutMs, selectionSnapshot: false);
+        ReadCaptionSnapshot(itemsControl, snapshot => read(snapshot.ReadCaption), timeoutMs);
 
-    internal static T ReadSelectionSnapshot<T>(ItemsControl itemsControl, Func<Func<int, string?>, Func<int, Control>, T> read,
+    internal static T ReadCaptionSnapshot<T>(ItemsControl itemsControl, Func<Snapshot, T> read, int timeoutMs = 5000) =>
+        ReadSnapshotCore(itemsControl, read, timeoutMs, selectionSnapshot: false);
+
+    internal static T ReadSelectionSnapshot<T>(ItemsControl itemsControl, Func<Snapshot, T> read,
         int timeoutMs = 10_000) => ReadSnapshotCore(itemsControl, read, timeoutMs, selectionSnapshot: true);
 
-    private static T ReadSnapshotCore<T>(ItemsControl itemsControl, Func<Func<int, string?>, Func<int, Control>, T> read,
+    internal sealed record Snapshot(Func<int, string?> ReadCaption, Func<int, Control> RequireContainer,
+        Action Check, Action BeginMutation);
+
+    private static T ReadSnapshotCore<T>(ItemsControl itemsControl, Func<Snapshot, T> read,
         int timeoutMs, bool selectionSnapshot)
     {
         var budget = UiOperationTimeoutBudget.Start(timeoutMs, "list snapshot read");
         var changed = false;
+        var mutationStarted = false;
         void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs args) => changed = true;
         void EnsureUnchanged()
         {
             if (changed)
                 throw new ItemsChangedDuringReadException();
+        }
+        void Check()
+        {
+            EnsureUnchanged();
+            _ = budget.Remaining;
+        }
+        void BeginMutation()
+        {
+            Check();
+            mutationStarted = true;
         }
         string? ReadAt(int index)
         {
@@ -68,6 +85,7 @@ internal static class ListItemCaptionReader
             }
         }
 
+        var snapshot = new Snapshot(ReadAt, RequireContainer, Check, BeginMutation);
         itemsControl.Items.CollectionChanged += OnItemsChanged;
         try
         {
@@ -78,15 +96,19 @@ internal static class ListItemCaptionReader
 
                 try
                 {
-                    var result = read(ReadAt, RequireContainer);
+                    var result = read(snapshot);
                     EnsureUnchanged();
                     if (selectionSnapshot) _ = budget.Remaining;
                     return result;
                 }
-                catch (ItemsChangedDuringReadException)
+                catch (ItemsChangedDuringReadException) when (!mutationStarted)
                 {
                     // Retry only a proven collection change, never an unreadable caption.
                     _ = budget.Remaining;
+                }
+                catch (ItemsChangedDuringReadException error)
+                {
+                    throw new InvalidOperationException("The list changed after selection started.", error);
                 }
             }
         }
