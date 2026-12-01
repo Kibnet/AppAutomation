@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using AppAutomation.Abstractions;
@@ -10,11 +11,13 @@ using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using DotnetDebug.AppAutomation.Authoring.Pages;
 using DotnetDebug.AppAutomation.TestHost;
 using Eremex.AvaloniaUI.Controls.Editors;
+using Eremex.AvaloniaUI.Controls.Editors.Visuals;
 using TUnit.Assertions;
 using TUnit.Core;
 
@@ -1165,6 +1168,152 @@ public sealed class HeadlessControlResolverTests
             await Assert.That(filter.Items.Count(static item => item == "Pending")).IsEqualTo(2);
         }
     }
+
+    [Test]
+    [Arguments(6)]
+    [Arguments(76)]
+    [NotInParallel("DesktopUi")]
+    public async Task MultiSelectItemsSurface_ChangesOnlyRequiredRowsInNativePopup(int itemCount)
+    {
+        using var session = DesktopAppSession.Launch(DotnetDebugAppLaunchHost.CreateHeadlessLaunchOptions());
+        const string id = "ArmStatusFilter";
+        var rows = Enumerable.Range(0, itemCount)
+            .Select(index => new NativeFilterChoice(index, index is 20 or 48 ? "Twin" : $"Option {index}")).ToArray();
+        var isLong = itemCount > 6;
+        NativeFilterChoice[] initial = [rows[0], rows[isLong ? 68 : 1]];
+        var target = rows[^2];
+        var editor = HeadlessRuntime.Dispatch(() =>
+        {
+            var control = new ComboBoxEditor
+            {
+                Width = 260, PopupMaxHeight = 220, SelectionMode = ItemSelectionMode.Multiple, IsTextEditable = false,
+                DisplayMember = nameof(NativeFilterChoice.Caption), ItemsSource = rows, SelectedItems = initial.ToList(),
+                DisplayTextConverter = new global::Avalonia.Data.Converters.FuncValueConverter<object, string>(_ => "Closed summary")
+            };
+            AutomationProperties.SetAutomationId(control, id);
+            session.MainWindow.Width = 540;
+            session.MainWindow.Height = 400;
+            session.MainWindow.Content = new StackPanel { Children = { control } };
+            session.MainWindow.Show();
+            session.MainWindow.Dispatcher.RunJobs();
+            session.MainWindow.UpdateLayout();
+            SetPartId(control, "PART_PopupOpenButton", "_OpenButton");
+            return control;
+        });
+        var page = new MainWindowPage(new HeadlessControlResolver(session.MainWindow).WithComboBoxFilter(id,
+            ComboBoxFilterParts.ByAutomationIds(id, id + "_OpenButton", id + "_Results", id + "_ApplyButton", id + "_CancelButton")));
+        var filter = page.ArmStatusFilter;
+        var (popup, list) = Open();
+        await Assert.That(HeadlessRuntime.Dispatch(() => list.ContainerFromIndex(target.Id) is null)).IsEqualTo(isLong);
+        var layouts = 0;
+        var scrolls = 0;
+        HeadlessRuntime.Dispatch(() =>
+        {
+            list.LayoutUpdated += (_, _) => layouts++;
+            list.GetVisualDescendants().OfType<ScrollViewer>().Single().ScrollChanged += (_, args) =>
+            {
+                if (args.OffsetDelta.Y != 0) scrolls++;
+            };
+        });
+
+        if (isLong)
+        {
+            foreach (var (badCaption, diagnostic) in new[] { ("twin", "ambiguous"), ("Missing", "not found") })
+            {
+                var error = Assert.Throws<UiOperationException>(() =>
+                    page.ApplyFilterSelection(static p => p.ArmStatusFilter, [target.Caption, badCaption]));
+                await Assert.That(error.InnerException?.Message).Contains(diagnostic);
+                await Assert.That(ReadPendingIds(popup)).IsEquivalentTo(initial.Select(row => row.Id));
+                await Assert.That(ReadCommittedIds()).IsEquivalentTo(initial.Select(row => row.Id));
+            }
+        }
+
+        var before = ReadCounters();
+        await Assert.That(filter.Items).IsEquivalentTo(rows.Select(row => row.Caption));
+        var stopwatch = Stopwatch.StartNew();
+        filter.SetSelectedItems([target.Caption]);
+        var elapsed = stopwatch.Elapsed.TotalMilliseconds;
+        var afterSelection = ReadCounters();
+        await Assert.That(filter.SelectedItems).IsEquivalentTo([target.Caption]);
+        var afterRead = ReadCounters();
+        await Assert.That(afterRead.scrolls).IsEqualTo(afterSelection.scrolls);
+        await Assert.That(afterRead.scrolls - before.scrolls).IsLessThanOrEqualTo(isLong ? 6 : 0);
+        if (isLong) await Assert.That(afterRead.layouts - before.layouts).IsLessThanOrEqualTo(24);
+        filter.SetSelectedItems([target.Caption]);
+        await Assert.That(ReadCounters().scrolls).IsEqualTo(afterRead.scrolls);
+        Console.WriteLine($"{itemCount} items: selection {elapsed:F1} ms, offsets {afterRead.scrolls - before.scrolls}, "
+            + $"layout events {afterRead.layouts - before.layouts}.");
+        await Assert.That(ReadPendingIds(popup)).IsEquivalentTo([target.Id]);
+        await Assert.That(ReadCommittedIds()).IsEquivalentTo(initial.Select(row => row.Id));
+
+        filter.Cancel();
+        _ = Open();
+        page.CancelFilterSelection(static p => p.ArmStatusFilter, [target.Caption]);
+        await Assert.That(ReadCommittedIds()).IsEquivalentTo(initial.Select(row => row.Id));
+
+        if (isLong)
+            HeadlessRuntime.Dispatch(() => { editor.SelectedItems = new[] { rows[20], rows[48] }.ToList(); });
+        _ = Open();
+        page.ApplyFilterSelection(static p => p.ArmStatusFilter, [target.Caption]);
+        await Assert.That(filter.IsOpen).IsFalse();
+        await Assert.That(ReadCommittedIds()).IsEquivalentTo([target.Id]);
+        _ = Open();
+        page.ApplyFilterSelection(static p => p.ArmStatusFilter, []);
+        await Assert.That(ReadCommittedIds()).IsEmpty();
+
+        if (isLong)
+        {
+            HeadlessRuntime.Dispatch(() => { editor.SelectedItems = initial.ToList(); });
+            var (_, currentList) = Open();
+            HeadlessRuntime.Dispatch(() => currentList.SelectionChanged += ReplaceItems);
+            var changed = Assert.Throws<UiOperationException>(() =>
+                page.ApplyFilterSelection(static p => p.ArmStatusFilter, [target.Caption]));
+            await Assert.That(changed.InnerException?.Message).Contains("changed after selection started");
+            await Assert.That(filter.IsOpen).IsTrue();
+            await Assert.That(ReadCommittedIds()).IsEquivalentTo(initial.Select(row => row.Id));
+
+            void ReplaceItems(object? sender, SelectionChangedEventArgs args)
+            {
+                currentList.SelectionChanged -= ReplaceItems;
+                currentList.ItemsSource = rows.Reverse().ToArray();
+            }
+        }
+
+        int[] ReadCommittedIds() => HeadlessRuntime.Dispatch(() => editor.SelectedItems!.Cast<NativeFilterChoice>()
+            .Select(row => row.Id).ToArray());
+        static int[] ReadPendingIds(ComboBoxPopupControl source) => HeadlessRuntime.Dispatch(() =>
+            source.GetSelectedItems()!.Cast<NativeFilterChoice>().Select(row => row.Id).ToArray());
+        (int layouts, int scrolls) ReadCounters() => HeadlessRuntime.Dispatch(() => (layouts, scrolls));
+
+        (ComboBoxPopupControl popup, ListBox list) Open()
+        {
+            filter.Open();
+            return HeadlessRuntime.Dispatch(() =>
+            {
+                session.MainWindow.Dispatcher.RunJobs();
+                session.MainWindow.UpdateLayout();
+                var content = (ComboBoxPopupControl)editor.PopupContent!;
+                var items = content.GetVisualDescendants().OfType<ListBox>().Single(candidate => candidate.Name == "PART_ItemsSelector");
+                AutomationProperties.SetAutomationId(items, id + "_Results");
+                if (items.Styles.Count == 0)
+                {
+                    items.Styles.Add(new Style(selector => selector.OfType<ListBoxItem>())
+                    {
+                        Setters = { new Setter(AutomationProperties.NameProperty, new Binding(nameof(NativeFilterChoice.Caption))) }
+                    });
+                }
+                var popupRoot = TopLevel.GetTopLevel(items)!;
+                SetPartId(popupRoot, "PART_OkButton", "_ApplyButton");
+                SetPartId(popupRoot, "PART_CancelButton", "_CancelButton");
+                return (content, items);
+            });
+        }
+
+        static void SetPartId(Control root, string partName, string suffix) => AutomationProperties.SetAutomationId(
+            root.GetVisualDescendants().OfType<Button>().Single(button => button.Name == partName), id + suffix);
+    }
+
+    private sealed record NativeFilterChoice(int Id, string Caption);
 
     [Test]
     [Arguments("prefix", 2, "ORDER-02")]

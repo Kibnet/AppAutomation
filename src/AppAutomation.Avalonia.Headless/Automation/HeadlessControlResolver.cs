@@ -1407,19 +1407,23 @@ public sealed partial class HeadlessControlResolver : IUiControlResolver, IUiArt
         {
             if (FindListBoxCore() is { } listBox)
             {
-                return ListItemCaptionReader.ReadSelectionSnapshot(listBox, (read, requireContainer) =>
+                return ListItemCaptionReader.ReadSelectionSnapshot(listBox, snapshot =>
                 {
-                    if (FindFirstRowCheckBox(listBox, requireContainer) is not null)
+                    if (ReadNativePopupSnapshot(listBox, snapshot) is { } native)
+                    {
+                        return native.CheckedIndexes.Order().Select(index => native.Captions[index]).ToArray();
+                    }
+                    if (FindFirstRowCheckBox(listBox, snapshot.RequireContainer) is not null)
                     {
                         return Enumerable.Range(0, listBox.Items.Count)
-                            .Where(index => RequireRowCheckBox(requireContainer(index)).IsChecked == true)
-                            .Select(index => read(index)?.Trim() ?? string.Empty).ToArray();
+                            .Where(index => RequireRowCheckBox(snapshot.RequireContainer(index)).IsChecked == true)
+                            .Select(index => snapshot.ReadCaption(index)?.Trim() ?? string.Empty).ToArray();
                     }
                     if (listBox.SelectionMode == global::Avalonia.Controls.SelectionMode.Single)
                     {
                         return listBox.SelectedIndex < 0
                             ? []
-                            : new[] { read(listBox.SelectedIndex)?.Trim() ?? string.Empty };
+                            : new[] { snapshot.ReadCaption(listBox.SelectedIndex)?.Trim() ?? string.Empty };
                     }
 
                     var selectedItems = listBox.SelectedItems;
@@ -1430,7 +1434,7 @@ public sealed partial class HeadlessControlResolver : IUiControlResolver, IUiArt
 
                     return Enumerable.Range(0, listBox.Items.Count)
                         .Where(index => selectedItems.Contains(listBox.Items[index]))
-                        .Select(index => read(index)?.Trim() ?? string.Empty)
+                        .Select(index => snapshot.ReadCaption(index)?.Trim() ?? string.Empty)
                         .ToArray();
                 });
             }
@@ -1507,43 +1511,58 @@ public sealed partial class HeadlessControlResolver : IUiControlResolver, IUiArt
             global::Avalonia.Controls.ListBox listBox,
             HashSet<string> requestedValues)
         {
-            return ListItemCaptionReader.ReadSelectionSnapshot(listBox, (read, requireContainer) =>
+            return ListItemCaptionReader.ReadSelectionSnapshot(listBox, snapshot =>
             {
+                if (ReadNativePopupSnapshot(listBox, snapshot) is { } native)
+                {
+                    ValidateAvailableItems(native.Captions, requestedValues);
+                    var changes = Enumerable.Range(0, native.Captions.Length)
+                        .Where(index => native.CheckedIndexes.Contains(index) != requestedValues.Contains(native.Captions[index]));
+                    ApplyCheckboxRows(snapshot, native.Captions, changes, native);
+                    return native.Captions;
+                }
+
                 var currentItems = listBox.Items.Cast<object?>().ToArray();
                 var captions = new string[currentItems.Length];
-                var hasCheckboxRows = FindFirstRowCheckBox(listBox, requireContainer) is not null;
+                var hasCheckboxRows = FindFirstRowCheckBox(listBox, snapshot.RequireContainer) is not null;
                 List<int> changedRows = [];
                 for (var index = 0; index < captions.Length; index++)
                 {
-                    var checkBox = hasCheckboxRows ? RequireRowCheckBox(requireContainer(index)) : null;
-                    var caption = read(index)?.Trim() ?? string.Empty;
+                    var checkBox = hasCheckboxRows ? RequireRowCheckBox(snapshot.RequireContainer(index)) : null;
+                    var caption = snapshot.ReadCaption(index)?.Trim() ?? string.Empty;
                     captions[index] = caption;
                     if (checkBox is not null && checkBox.IsChecked != requestedValues.Contains(caption))
                         changedRows.Add(index);
                 }
 
-                ApplySelection(currentItems, captions, hasCheckboxRows ? changedRows : null, read, requireContainer);
+                ValidateAvailableItems(captions, requestedValues);
+                if (hasCheckboxRows)
+                    ApplyCheckboxRows(snapshot, captions, changedRows);
+                else
+                    ApplyListSelection(currentItems, captions);
                 return captions;
             });
 
-            void ApplySelection(object?[] items, string[] available, List<int>? changedRows,
-                Func<int, string?> read, Func<int, AvaloniaControl> requireContainer)
+            void ApplyCheckboxRows(ListItemCaptionReader.Snapshot snapshot, string[] available, IEnumerable<int> changedRows,
+                HeadlessMultiSelectPopupSnapshot? native = null)
             {
-                ValidateAvailableItems(available, requestedValues);
-
-                if (changedRows is not null)
+                foreach (var index in changedRows)
                 {
-                    foreach (var index in changedRows)
-                    {
-                        var checkBox = RequireRowCheckBox(requireContainer(index));
-                        if (!string.Equals(read(index)?.Trim(), available[index], StringComparison.Ordinal))
-                            throw new InvalidOperationException("A realized multi-select checkbox row does not match its caption snapshot.");
-                        var selected = requestedValues.Contains(available[index]);
-                        if (checkBox.IsChecked != selected) checkBox.IsChecked = selected;
-                    }
-                    return;
-                }
+                    var container = snapshot.RequireContainer(index);
+                    if (!string.Equals(snapshot.ReadCaption(index)?.Trim(), available[index], StringComparison.Ordinal))
+                        throw new InvalidOperationException("A realized multi-select checkbox row does not match its caption snapshot.");
+                    native?.RequireSameRow(index, container);
+                    var checkBox = RequireRowCheckBox(container);
+                    var selected = requestedValues.Contains(available[index]);
+                    if (checkBox.IsChecked == selected) continue;
 
+                    snapshot.BeginMutation();
+                    checkBox.IsChecked = selected;
+                }
+            }
+
+            void ApplyListSelection(object?[] items, string[] available)
+            {
                 if (listBox.SelectionMode == global::Avalonia.Controls.SelectionMode.Single)
                 {
                     if (requestedValues.Count > 1)
@@ -1575,11 +1594,16 @@ public sealed partial class HeadlessControlResolver : IUiControlResolver, IUiArt
             }
         }
 
+        private static HeadlessMultiSelectPopupSnapshot? ReadNativePopupSnapshot(global::Avalonia.Controls.ListBox listBox,
+            ListItemCaptionReader.Snapshot snapshot) =>
+            HeadlessMultiSelectPopupSnapshot.TryRead(listBox, snapshot, static container => FindRowCheckBox(container)?.IsChecked);
+
         private static string[] ReadListBoxItemTexts(global::Avalonia.Controls.ListBox listBox)
         {
-            return ListItemCaptionReader.ReadSnapshot(listBox, read => Enumerable.Range(0, listBox.Items.Count)
-                .Select(index => read(index)?.Trim() ?? string.Empty)
-                .ToArray());
+            return ListItemCaptionReader.ReadCaptionSnapshot(listBox, snapshot =>
+                ReadNativePopupSnapshot(listBox, snapshot)?.Captions ?? Enumerable.Range(0, listBox.Items.Count)
+                    .Select(index => snapshot.ReadCaption(index)?.Trim() ?? string.Empty)
+                    .ToArray());
         }
 
         private static void ClickListBoxItem(global::Avalonia.Controls.ListBox listBox, int index)
