@@ -1174,7 +1174,8 @@ public sealed partial class FlaUiControlResolver
             GridIndexedRowSelector selector,
             GridRuntimeColumn targetColumn,
             Stopwatch stopwatch,
-            int timeoutMs)
+            int timeoutMs,
+            NativeGridColumnHeader[]? initialHeaders = null)
         {
             if (UsesObjectRowIdentity(selector))
             {
@@ -1194,7 +1195,9 @@ public sealed partial class FlaUiControlResolver
 
             if (visibleSelectorColumns.Length != 1)
             {
-                EnsureNativeColumnVisible(targetColumn, stopwatch, timeoutMs);
+                if (targetColumn.RuntimeColumnName is { } caption
+                    && initialHeaders?.Any(header => string.Equals(header.Name, caption, StringComparison.Ordinal)) != true)
+                    EnsureNativeColumnVisible(targetColumn, stopwatch, timeoutMs);
                 if (visibleSelectorColumns.Length == 0 && selector.HasDeclaredUniqueIdentity
                     && TryResolveVisibleNativeRow(selector, forSelection: true) is { } visibleMatch)
                     return visibleMatch;
@@ -1882,10 +1885,11 @@ public sealed partial class FlaUiControlResolver
             ArgumentNullException.ThrowIfNull(column);
             var stopwatch = Stopwatch.StartNew();
             RequireObjectRowInCurrentView(row, stopwatch, timeoutMs);
-            if (HasNativeDataRows(prefetchCells: false))
+            var headers = ReadNativeColumnHeaders();
+            if (headers.Length > 0)
             {
-                var nativeRow = ResolveIndexedNativeRowForColumn(row, column, stopwatch, timeoutMs);
-                var headers = ReadNativeColumnHeaders();
+                var nativeRow = ResolveIndexedNativeRowForColumn(row, column, stopwatch, timeoutMs, headers);
+                headers = ReadNativeColumnHeaders();
                 var nativeRuntimeColumnIndex = ResolveRuntimeColumnIndex(column,
                     headers.Select(static header => header.Name ?? string.Empty).ToArray());
                 var nativeCell = ResolveNativeTargetCell(
@@ -1993,16 +1997,19 @@ public sealed partial class FlaUiControlResolver
             ArgumentNullException.ThrowIfNull(request);
             var stopwatch = Stopwatch.StartNew();
             RequireObjectRowInCurrentView(row, stopwatch, timeoutMs);
-            if (HasNativeDataRows(prefetchCells: false))
+            var headers = ReadNativeColumnHeaders();
+            if (headers.Length > 0)
             {
-                var nativeRow = ResolveIndexedNativeRowForColumn(row, column, stopwatch, timeoutMs);
-                var nativeRuntimeColumnIndex = ResolveRuntimeColumnIndex(column);
+                var nativeRow = ResolveIndexedNativeRowForColumn(row, column, stopwatch, timeoutMs, headers);
+                headers = ReadNativeColumnHeaders();
+                var nativeRuntimeColumnIndex = ResolveRuntimeColumnIndex(column,
+                    headers.Select(static header => header.Name ?? string.Empty).ToArray());
                 var metadataIdentity = row.Conditions.All(static condition => condition.Column.RowIdentityAutomationProperty is not null);
                 var runtimeColumnName = column.RuntimeColumnName
-                    ?? ReadNativeColumnHeaders()[nativeRuntimeColumnIndex].Name
+                    ?? headers[nativeRuntimeColumnIndex].Name
                     ?? throw new InvalidOperationException(
                         $"Grid '{AutomationId}' target column has no stable runtime name.");
-                var initialCell = ResolveEditCell(nativeRow);
+                var initialCell = ResolveEditCell(nativeRow, headers);
                 EditResolvedCell(
                     initialCell,
                     timeout => ResolveEditCell(UsesObjectRowIdentity(row)
@@ -2024,9 +2031,9 @@ public sealed partial class FlaUiControlResolver
                     hasFreshIntent: true);
                 return;
 
-                AutomationElement ResolveEditCell(NativeFlaUiRow currentRow)
+                AutomationElement ResolveEditCell(NativeFlaUiRow currentRow, NativeGridColumnHeader[]? currentHeaders = null)
                 {
-                    var currentHeaders = ReadNativeColumnHeaders();
+                    currentHeaders ??= ReadNativeColumnHeaders();
                     var currentIndex = ResolveNamedColumnIndex(runtimeColumnName,
                         currentHeaders.Select(static header => header.Name ?? string.Empty).ToArray());
                     return ResolveNativeTargetCell(currentRow, runtimeColumnName, currentIndex,

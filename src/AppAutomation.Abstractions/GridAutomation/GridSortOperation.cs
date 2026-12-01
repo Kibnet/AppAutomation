@@ -30,7 +30,6 @@ internal static class GridSortOperation
 
         var current = Read();
         ThrowIfFailed(current);
-        var criteria = current.CriteriaVersion;
         if (current.PageState != GridSortPageState.Ready)
             current = Wait(current, static status => status.PageState == GridSortPageState.Ready, "current page");
 
@@ -53,7 +52,9 @@ internal static class GridSortOperation
                 return UiWait.Until(() =>
                 {
                     var status = Read();
-                    if (status.CriteriaVersion != criteria || status.RequestVersion < last.RequestVersion
+                    // Startup can advance the query before the first page settles.
+                    // IsConfirmedTransition still requires the settled pre-click criteria.
+                    if (status.CriteriaVersion < last.CriteriaVersion || status.RequestVersion < last.RequestVersion
                         || status.SortVersion < last.SortVersion)
                         throw new InvalidOperationException($"The grid query changed during sorting. Last observed: {status.Describe()}.");
                     if (status.SortVersion == last.SortVersion && (status.ColumnKey != last.ColumnKey
