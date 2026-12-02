@@ -1600,10 +1600,10 @@ public sealed partial class HeadlessControlResolver : IUiControlResolver, IUiArt
 
         private static string[] ReadListBoxItemTexts(global::Avalonia.Controls.ListBox listBox)
         {
-            return ListItemCaptionReader.ReadCaptionSnapshot(listBox, snapshot =>
-                ReadNativePopupSnapshot(listBox, snapshot)?.Captions ?? Enumerable.Range(0, listBox.Items.Count)
+            return ListItemCaptionReader.ReadListSnapshot(listBox, snapshot =>
+                Enumerable.Range(0, listBox.Items.Count)
                     .Select(index => snapshot.ReadCaption(index)?.Trim() ?? string.Empty)
-                    .ToArray());
+                    .ToArray(), compareTrimmed: true);
         }
 
         private static void ClickListBoxItem(global::Avalonia.Controls.ListBox listBox, int index)

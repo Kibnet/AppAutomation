@@ -62,27 +62,43 @@ internal static class HeadlessLocalComboBox
             {
                 ValidateTarget();
                 selectionApplied = ObserveSelection(editor, match.Item);
-                return !TrySelectWithKeyboard(input, list, itemText, (match.Index, match.Item), commit, standalone, budget, selectionApplied)
+                return !TrySelectWithKeyboard(input, list, itemText, (match.Index, match.Item), commit, standalone,
+                    avoidSequentialNavigation: standalone && match.IsOffscreenNativeMatch, budget, selectionApplied)
                     && IsVisible(list);
             });
             if (needsPointer)
             {
                 // Re-resolve only the requested item. Opening/keyboard/value-provider preparation above is one-shot.
+                Action? validatePointerTarget = null;
                 AutomationElement ResolveTarget()
                 {
                     var current = ResolveVisibleList()?.Native as ListBox
                         ?? throw new InvalidOperationException("The ComboBox results are no longer available.");
-                    return HeadlessRuntime.Dispatch(() =>
+                    return HeadlessRuntime.Dispatch(() => ListItemCaptionReader.ReadListSnapshot(current, snapshot =>
                     {
-                        var fresh = FindItem(current, itemText, budget, captureCaptions: false);
+                        var fresh = ReadMatch(current, itemText, budget, captureCaptions: false, snapshot.ReadCaption);
                         if (fresh.Index < 0 || !Equals(fresh.Item, match.Item))
                             throw new InvalidOperationException("The requested ComboBox item changed before the pointer action.");
-                        return AutomationElement.WrapControl(HeadlessPointerInput.ResolveItemTarget(current, fresh.Index));
-                    });
+                        var target = snapshot.RequireContainer(fresh.Index);
+                        var source = current.ItemsSource;
+                        var count = current.ItemCount;
+                        ValidateResolvedTarget();
+                        validatePointerTarget = ValidateResolvedTarget;
+                        return AutomationElement.WrapControl(target);
+
+                        void ValidateResolvedTarget()
+                        {
+                            if (!IsVisible(current) || !ReferenceEquals(current.ItemsSource, source) || current.ItemCount != count
+                                || !target.IsAttachedToVisualTree() || current.IndexFromContainer(target) != fresh.Index
+                                || !Equals(current.Items[fresh.Index], fresh.Item)
+                                || !GridSelectionText.Equals(ListItemCaptionReader.ReadRealizedListBoxCaption(current, fresh.Index, target), itemText))
+                                throw new InvalidOperationException("The requested ComboBox item changed before the pointer action.");
+                        }
+                    }, budget.RemainingMilliseconds));
                 }
                 var targetIntent = ownerIntent is null ? null
                     : new HeadlessPointerIntent(ownerIntent.SearchRoot, ResolveTarget, ownerIntent.Context);
-                HeadlessPointerInput.ClickControl(ResolveTarget().Control, targetIntent, budget);
+                HeadlessPointerInput.ClickControl(ResolveTarget().Control, targetIntent, budget, () => validatePointerTarget!());
             }
             return match.Captions ?? [];
 
@@ -115,24 +131,32 @@ internal static class HeadlessLocalComboBox
     private static bool IsVisible(ListBox list) =>
         list.IsEffectivelyVisible && list.IsEffectivelyEnabled && TopLevel.GetTopLevel(list) is not null;
 
-    private static (int Index, object? Item, string[]? Captions) FindItem(
+    private static (int Index, object? Item, string[]? Captions, bool IsOffscreenNativeMatch) FindItem(
         ListBox list, string text, UiOperationTimeoutBudget budget, bool captureCaptions) =>
-        ListItemCaptionReader.ReadSnapshot(list, read =>
+        ListItemCaptionReader.ReadListSnapshot(list, snapshot =>
         {
-            var match = -1;
-            var captions = captureCaptions ? new string[list.ItemCount] : null;
-            for (var index = 0; index < list.ItemCount; index++)
-            {
-                _ = budget.Remaining;
-                var caption = read(index);
-                if (captions is not null) captions[index] = caption ?? string.Empty;
-                if (!GridSelectionText.Equals(caption, text)) continue;
-                if (match >= 0)
-                    throw new InvalidOperationException($"ComboBox results contain multiple exact items matching '{text}'.");
-                match = index;
-            }
-            return (match, match >= 0 ? list.Items[match] : null, captions);
+            var match = ReadMatch(list, text, budget, captureCaptions, snapshot.ReadCaption);
+            return (match.Index, match.Item, match.Captions, match.Index >= 0 && snapshot.Projection?.Popup is not null
+                && (list.SelectionMode & SelectionMode.Multiple) == 0 && list.ContainerFromIndex(match.Index) is null);
         }, budget.RemainingMilliseconds);
+
+    private static (int Index, object? Item, string[]? Captions) ReadMatch(
+        ListBox list, string text, UiOperationTimeoutBudget budget, bool captureCaptions, Func<int, string?> read)
+    {
+        var match = -1;
+        var captions = captureCaptions ? new string[list.ItemCount] : null;
+        for (var index = 0; index < list.ItemCount; index++)
+        {
+            _ = budget.Remaining;
+            var caption = read(index);
+            if (captions is not null) captions[index] = caption ?? string.Empty;
+            if (!GridSelectionText.Equals(caption, text)) continue;
+            if (match >= 0)
+                throw new InvalidOperationException($"ComboBox results contain multiple exact items matching '{text}'.");
+            match = index;
+        }
+        return (match, match >= 0 ? list.Items[match] : null, captions);
+    }
 
     private static Func<bool>? ObserveSelection(Control? editor, object? requestedItem)
     {
@@ -161,6 +185,7 @@ internal static class HeadlessLocalComboBox
         (int Index, object? Item) match,
         bool commit,
         bool requireClosedPopup,
+        bool avoidSequentialNavigation,
         UiOperationTimeoutBudget budget,
         Func<bool>? selectionApplied)
     {
@@ -195,6 +220,9 @@ internal static class HeadlessLocalComboBox
         }
 
         var currentIndex = results.SelectedIndex;
+        // A standalone native popup can activate the proven offscreen row directly. A grid
+        // editor may need keyboard navigation to avoid committing its old value on focus loss.
+        if (avoidSequentialNavigation && currentIndex != targetIndex) return false;
         for (var step = 0; currentIndex != targetIndex && step < results.ItemCount; step++)
         {
             var nextIndex = currentIndex < targetIndex ? currentIndex + 1 : currentIndex - 1;

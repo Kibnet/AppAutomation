@@ -466,8 +466,8 @@ internal class ListBox : AutomationElement
         return Native.Items.Count;
     });
 
-    public ListBoxItem[] Items => Ui(() => ListItemCaptionReader.ReadSnapshot(Native, read =>
-        Enumerable.Range(0, Native.Items.Count).Select(index => new ListBoxItem(read(index))).ToArray()));
+    public ListBoxItem[] Items => Ui(() => ListItemCaptionReader.ReadListSnapshot(Native, snapshot =>
+        Enumerable.Range(0, Native.Items.Count).Select(index => new ListBoxItem(snapshot.ReadCaption(index))).ToArray()));
 
     public string? SelectedItemText => Ui(() => ListItemCaptionReader.ReadSnapshot(Native, read =>
         Native.SelectedIndex < 0 ? null : read(Native.SelectedIndex)));
@@ -499,10 +499,10 @@ internal class ListBox : AutomationElement
     private int FindMatchingItemIndex(string itemText, bool exact, int timeoutMs = 5000)
     {
         var target = exact ? itemText : NormalizeLookupText(itemText);
-        var matches = ListItemCaptionReader.ReadSnapshot(Native, read => Enumerable.Range(0, Native.Items.Count)
+        var matches = ListItemCaptionReader.ReadListSnapshot(Native, snapshot => Enumerable.Range(0, Native.Items.Count)
             .Where(index =>
             {
-                var caption = read(index);
+                var caption = snapshot.ReadCaption(index);
                 return string.Equals(exact ? caption : NormalizeLookupText(caption), target, StringComparison.Ordinal);
             })
             .Take(2)

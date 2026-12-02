@@ -253,33 +253,29 @@ public sealed class RecorderPopupObservationTests
     [NotInParallel]
     public async Task SingleSelectInWindowOverlayOutsideContentRecordsFilterSelection()
     {
-        using var headless = HeadlessUnitTestSession.StartNew(
-            typeof(TestApplication), AvaloniaTestIsolationLevel.PerTest);
-        var fixture = headless.Dispatch(CreateFixture, CancellationToken.None).GetAwaiter().GetResult();
-        try
+        var headless = HeadlessUnitTestSession.GetOrStartForAssembly(typeof(RecorderPopupObservationTests).Assembly);
+        var (selectedItem, recordedSteps) = await headless.Dispatch(() =>
         {
-            var result = headless.Dispatch(() =>
+            var fixture = CreateFixture();
+            try
             {
-                fixture.Session.RegisterPointerInputForTesting(fixture.Results);
+                using var session = fixture.Session;
+                session.RegisterPointerInputForTesting(fixture.Results);
                 fixture.Results.SelectedItem = "First";
-                return (fixture.Results.SelectedItem, fixture.Session.StepJournal.ToArray());
-            }, CancellationToken.None).GetAwaiter().GetResult();
-
-            using (Assert.Multiple())
-            {
-                await Assert.That(result.SelectedItem).IsEqualTo("First");
-                await Assert.That(result.Item2.Length).IsEqualTo(1);
-                await Assert.That(result.Item2[0].Preview).Contains(
-                    "Page.ApplyFilterSelection(static page => page.StatusFilter, new[] { \"First\" });");
+                return (fixture.Results.SelectedItem, session.StepJournal.ToArray());
             }
-        }
-        finally
-        {
-            headless.Dispatch(() =>
+            finally
             {
-                fixture.Session.Dispose();
                 fixture.Window.Close();
-            }, CancellationToken.None).GetAwaiter().GetResult();
+            }
+        }, CancellationToken.None);
+
+        using (Assert.Multiple())
+        {
+            await Assert.That(selectedItem).IsEqualTo("First");
+            await Assert.That(recordedSteps.Length).IsEqualTo(1);
+            await Assert.That(recordedSteps[0].Preview).Contains(
+                "Page.ApplyFilterSelection(static page => page.StatusFilter, new[] { \"First\" });");
         }
     }
 
