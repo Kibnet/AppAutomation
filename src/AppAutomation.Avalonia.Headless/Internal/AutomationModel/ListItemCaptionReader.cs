@@ -6,6 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Templates;
 using Avalonia.VisualTree;
+using NativeListBox = global::Avalonia.Controls.ListBox;
 
 namespace AppAutomation.Avalonia.Headless.Internal.AutomationModel;
 
@@ -15,14 +16,31 @@ internal static class ListItemCaptionReader
         int timeoutMs = 5000) =>
         ReadCaptionSnapshot(itemsControl, snapshot => read(snapshot.ReadCaption), timeoutMs);
 
-    internal static T ReadCaptionSnapshot<T>(ItemsControl itemsControl, Func<Snapshot, T> read, int timeoutMs = 5000) =>
+    private static T ReadCaptionSnapshot<T>(ItemsControl itemsControl, Func<Snapshot, T> read, int timeoutMs) =>
         ReadSnapshotCore(itemsControl, read, timeoutMs, selectionSnapshot: false);
+
+    internal static T ReadListSnapshot<T>(NativeListBox list, Func<Snapshot, T> read,
+        int timeoutMs = 5000, bool compareTrimmed = false) =>
+        ReadCaptionSnapshot(list, snapshot =>
+        {
+            if (ListBoxCaptionSnapshot.TryRead(list, snapshot.Check, compareTrimmed) is not { } projection)
+                return read(snapshot);
+            return read(snapshot with
+            {
+                Projection = projection,
+                ReadCaption = index =>
+                {
+                    snapshot.Check();
+                    return projection.Captions[index];
+                }
+            });
+        }, timeoutMs);
 
     internal static T ReadSelectionSnapshot<T>(ItemsControl itemsControl, Func<Snapshot, T> read,
         int timeoutMs = 10_000) => ReadSnapshotCore(itemsControl, read, timeoutMs, selectionSnapshot: true);
 
     internal sealed record Snapshot(Func<int, string?> ReadCaption, Func<int, Control> RequireContainer,
-        Action Check, Action BeginMutation);
+        Action Check, Action BeginMutation, ListBoxCaptionSnapshot? Projection = null);
 
     private static T ReadSnapshotCore<T>(ItemsControl itemsControl, Func<Snapshot, T> read,
         int timeoutMs, bool selectionSnapshot)
@@ -31,14 +49,10 @@ internal static class ListItemCaptionReader
         var changed = false;
         var mutationStarted = false;
         void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs args) => changed = true;
-        void EnsureUnchanged()
+        void Check()
         {
             if (changed)
                 throw new ItemsChangedDuringReadException();
-        }
-        void Check()
-        {
-            EnsureUnchanged();
             _ = budget.Remaining;
         }
         void BeginMutation()
@@ -48,16 +62,16 @@ internal static class ListItemCaptionReader
         }
         string? ReadAt(int index)
         {
-            EnsureUnchanged();
-            if (selectionSnapshot) _ = budget.Remaining;
-            return itemsControl is global::Avalonia.Controls.ComboBox combo
+            Check();
+            var caption = itemsControl is global::Avalonia.Controls.ComboBox combo
                 ? ReadComboBoxCaption(combo, index)
-                : ReadListBoxCaption(itemsControl, index, EnsureUnchanged, selectionSnapshot ? RequireContainer : null);
+                : ReadListBoxCaption(itemsControl, index, Check, selectionSnapshot ? RequireContainer : null);
+            Check();
+            return caption;
         }
         Control RequireContainer(int index)
         {
-            EnsureUnchanged();
-            _ = budget.Remaining;
+            Check();
             if (FindContainer() is { } existing) return existing;
 
             // Settle deferred item updates before accepting a revealed row. Selection
@@ -74,13 +88,7 @@ internal static class ListItemCaptionReader
 
             Control? Reveal()
             {
-                _ = budget.Remaining;
-                itemsControl.ScrollIntoView(index);
-                itemsControl.UpdateLayout();
-                itemsControl.Dispatcher.RunJobs();
-                itemsControl.UpdateLayout();
-                EnsureUnchanged();
-                _ = budget.Remaining;
+                RevealItem(itemsControl, index, Check);
                 return FindContainer();
             }
         }
@@ -96,9 +104,9 @@ internal static class ListItemCaptionReader
 
                 try
                 {
+                    Check();
                     var result = read(snapshot);
-                    EnsureUnchanged();
-                    if (selectionSnapshot) _ = budget.Remaining;
+                    Check();
                     return result;
                 }
                 catch (ItemsChangedDuringReadException) when (!mutationStarted)
@@ -118,7 +126,7 @@ internal static class ListItemCaptionReader
         }
     }
 
-    private static string? ReadListBoxCaption(ItemsControl list, int index, Action ensureUnchanged,
+    private static string? ReadListBoxCaption(ItemsControl list, int index, Action check,
         Func<int, Control>? requireContainer)
     {
         var item = list.Items[index];
@@ -127,20 +135,35 @@ internal static class ListItemCaptionReader
             return null;
         }
 
-        var container = requireContainer is not null && (list.ItemTemplate is not null || item is Control)
+        var requiresContainer = list.ItemTemplate is not null || list.DisplayMemberBinding is not null || item is Control;
+        var container = requireContainer is not null && requiresContainer
             ? requireContainer(index) : list.ContainerFromIndex(index);
-        if (container is null && (list.ItemTemplate is not null || item is Control))
+        if (container is null && requiresContainer)
         {
-            list.ScrollIntoView(index);
-            list.UpdateLayout();
-            list.Dispatcher.RunJobs();
-            list.UpdateLayout();
-            ensureUnchanged();
+            RevealItem(list, index, check);
             container = list.ContainerFromIndex(index);
         }
 
-        ensureUnchanged();
-        return ReadItemCaption(item, list.ItemTemplate, container: container) ?? throw UnreadableCaption(list, index);
+        check();
+        return ReadRealizedListBoxCaption(list, index, container) ?? throw UnreadableCaption(list, index);
+    }
+
+    private static void RevealItem(ItemsControl list, int index, Action check)
+    {
+        check();
+        list.ScrollIntoView(index);
+        list.UpdateLayout();
+        list.Dispatcher.RunJobs();
+        list.UpdateLayout();
+        check();
+    }
+
+    internal static string? ReadRealizedListBoxCaption(ItemsControl list, int index, Control? container)
+    {
+        if (list.Items[index] is not { } item) return null;
+        return list.DisplayMemberBinding is not null && item is not Control
+            ? container is null ? null : ReadVisualCaption(container)
+            : ReadItemCaption(item, list.ItemTemplate, container: container);
     }
 
     private static string? ReadComboBoxCaption(global::Avalonia.Controls.ComboBox combo, int index)
