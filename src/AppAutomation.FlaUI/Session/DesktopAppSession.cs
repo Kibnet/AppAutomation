@@ -19,6 +19,7 @@ public sealed class DesktopAppSession : IDisposable
     private readonly UIA3Automation _automation;
     private readonly Action? _disposeCallback;
     private readonly IDisposable _pointerSession;
+    private readonly IDesktopFailureCapture? _failureMedia;
     private bool _disposed;
 
     private DesktopAppSession(
@@ -26,11 +27,13 @@ public sealed class DesktopAppSession : IDisposable
         UIA3Automation automation,
         Window mainWindow,
         ConditionFactory conditionFactory,
-        Action? disposeCallback)
+        Action? disposeCallback,
+        IDesktopFailureCapture? failureMedia)
     {
         _application = application;
         _automation = automation;
         _disposeCallback = disposeCallback;
+        _failureMedia = failureMedia;
         MainWindow = mainWindow;
         ConditionFactory = conditionFactory;
         _pointerSession = DesktopPointer.RegisterSession(mainWindow);
@@ -75,6 +78,7 @@ public sealed class DesktopAppSession : IDisposable
 
         var application = Application.Launch(startInfo);
         var automation = new UIA3Automation();
+        IDesktopFailureCapture? failureMedia = null;
 
         try
         {
@@ -83,19 +87,24 @@ public sealed class DesktopAppSession : IDisposable
                 options.MainWindowTimeout,
                 options.PollInterval);
 
+            failureMedia = StartFailureMedia(mainWindow, application.ProcessId);
             DesktopWindowPlacementService.Apply(application, mainWindow, options);
             WaitForAutomationTree(mainWindow, options.MainWindowTimeout, options.PollInterval);
 
             var conditionFactory = new ConditionFactory(new UIA3PropertyLibrary());
-            return new DesktopAppSession(application, automation, mainWindow, conditionFactory, options.DisposeCallback);
+            return new DesktopAppSession(application, automation, mainWindow, conditionFactory, options.DisposeCallback, failureMedia);
         }
         catch (Exception launchException)
         {
-            List<Exception>? cleanupExceptions = null;
-            TryCleanup(automation.Dispose, cleanupExceptions ??= []);
-            TryCleanup(() => TryTerminateApplication(application), cleanupExceptions ??= []);
-            TryCleanup(application.Dispose, cleanupExceptions ??= []);
-            TryCleanup(options.DisposeCallback, cleanupExceptions ??= []);
+            var cleanupExceptions = new List<Exception>();
+            // A setup error may occur just after the source was armed. Detach
+            // within the capture budget before destroying the available window.
+            if (failureMedia is not null)
+                TryCleanup(() => failureMedia.DetachAsync().GetAwaiter().GetResult(), cleanupExceptions);
+            TryCleanup(automation.Dispose, cleanupExceptions);
+            TryCleanup(() => TryTerminateApplication(application), cleanupExceptions);
+            TryCleanup(application.Dispose, cleanupExceptions);
+            TryCleanup(options.DisposeCallback, cleanupExceptions);
             AttachCleanupExceptions(launchException, cleanupExceptions);
             ExceptionDispatchInfo.Capture(launchException).Throw();
             throw;
@@ -110,6 +119,7 @@ public sealed class DesktopAppSession : IDisposable
         }
 
         _disposed = true;
+        _failureMedia?.RequestStop();
         var cleanupExceptions = new List<Exception>();
         try
         {
@@ -136,6 +146,9 @@ public sealed class DesktopAppSession : IDisposable
             throw new AggregateException("Desktop session cleanup failed.", cleanupExceptions);
         }
     }
+
+    private static IDesktopFailureCapture? StartFailureMedia(Window mainWindow, int processId) =>
+        DesktopFailureMedia.Register?.Invoke(path => new FlaUiFailureCapture(mainWindow, processId, path));
 
     internal static ProcessStartInfo CreateProcessStartInfo(
         DesktopAppLaunchOptions options,

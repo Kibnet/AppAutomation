@@ -19,6 +19,8 @@
   <ItemGroup>
     <Compile Include="..\Shared\Avalonia\NamedItemSurfacePeers.cs" Link="NamedItemSurfacePeers.cs" />
     <Compile Include="..\Shared\Avalonia\GridSortVisualScope.cs" Link="GridSortVisualScope.cs" />
+    <Compile Include="..\Shared\Media\PublishedMediaRetention.cs" Link="PublishedMediaRetention.cs" />
     <ProjectReference Include="..\AppAutomation.Abstractions\AppAutomation.Abstractions.csproj" />
+    <ProjectReference Include="..\AppAutomation.Windows.Media\AppAutomation.Windows.Media.csproj" />
   </ItemGroup>
 </Project>

@@ -91,11 +91,17 @@ public static class AppAutomationRecorder
 
         if (session is RecorderSession recorderSession)
         {
+            recorderSession.SetMediaOverlay(overlayWindow);
             recorderSession.ExportRequested += async (_, _) => await ExportAsync();
         }
 
         overlayWindow.Closed += (_, _) =>
         {
+            if (session is RecorderSession recorder)
+            {
+                _ = recorder.StopMediaVideoAsync();
+                recorder.SetMediaOverlay(null);
+            }
             if (OverlayWindows.TryGetValue(owner, out var registeredWindow)
                 && ReferenceEquals(registeredWindow, overlayWindow))
             {

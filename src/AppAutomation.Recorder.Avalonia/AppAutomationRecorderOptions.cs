@@ -370,6 +370,8 @@ public sealed class RecorderHotkeys
 
     public string? CaptureCheckpointAssertion { get; init; } = "Ctrl+Shift+V";
 
+    public string? CaptureScreenshot { get; init; }
+
     public string? ToggleOverlayMinimize { get; init; } = "Ctrl+Shift+M";
 }
 

@@ -928,31 +928,13 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             .AppendLine();
     }
 
-    private UiFailureArtifact CreateScreenshotArtifact()
-    {
-        try
-        {
-            using var dpi = WindowsPointerBackend.PhysicalDpiScope.Enter();
-            using var screenshot = _window.Capture();
-            return new UiFailureArtifact(
-                Kind: "screenshot",
-                LogicalName: "window-screenshot",
-                RelativePath: "artifacts/ui-failures/flaui/window.png",
-                ContentType: "image/png",
-                IsRequiredByContract: true,
-                InlineTextPreview: $"{screenshot.Width}x{screenshot.Height}");
-        }
-        catch (Exception ex) when (!DesktopPointer.IsTerminalFailure(ex))
-        {
-            return new UiFailureArtifact(
-                Kind: "screenshot-unavailable",
-                LogicalName: "window-screenshot",
-                RelativePath: "artifacts/ui-failures/flaui/window.png",
-                ContentType: "text/plain",
-                IsRequiredByContract: false,
-                InlineTextPreview: ex.Message);
-        }
-    }
+    private static UiFailureArtifact CreateScreenshotArtifact() => new(
+        Kind: "screenshot-unavailable",
+        LogicalName: "window-screenshot",
+        RelativePath: "artifacts/ui-failures/flaui/screenshot-unavailable.txt",
+        ContentType: "text/plain",
+        IsRequiredByContract: false,
+        InlineTextPreview: "FlaUI window media is persisted by the test host only after a final failed result.");
 
     private UiFailureArtifact CreateWindowHandleArtifact()
     {

@@ -220,6 +220,8 @@ public abstract class UiTestBase<TSession, TPage>
         try
         {
             var context = TestContext.Current;
+            if (context is not null && FlaUiMediaResults.BeforeWindowCleanup is { } detachMedia)
+                await detachMedia(context);
             if (_session is not null && context?.Execution.Result?.State is TestState.Failed or TestState.Timeout)
             {
                 try

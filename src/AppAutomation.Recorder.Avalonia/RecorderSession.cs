@@ -422,6 +422,7 @@ internal sealed partial class RecorderSession :
         _state = RecorderSessionState.Off;
         _gridSortPress = null;
         ResetNamedItemPresses();
+        _ = StopMediaVideoAsync();
         SetStatus("Recording stopped.", RecorderValidationStatus.Valid);
     }
 
@@ -593,6 +594,7 @@ internal sealed partial class RecorderSession :
         }
 
         _lifetimeCancellation.Cancel();
+        _ = StopMediaVideoAsync();
         ResetGridSortCapture();
         InvalidatePresenterTimeTransaction();
         CancelTargetSelectionCore();
@@ -1500,12 +1502,16 @@ internal sealed partial class RecorderSession :
         RebindInputHandlers();
         _window.PropertyChanged += OnWindowPropertyChanged;
         _window.Deactivated += OnWindowDeactivated;
+        _window.Opened += OnMediaWindowOpened;
 
         _detachActions.Add(() => _window.PropertyChanged -= OnWindowPropertyChanged);
         _detachActions.Add(() => _window.Deactivated -= OnWindowDeactivated);
+        _detachActions.Add(() => _window.Opened -= OnMediaWindowOpened);
     }
 
     private void OnWindowDeactivated(object? sender, EventArgs e) => _pressedHotkeyKeys.Clear();
+
+    private void OnMediaWindowOpened(object? sender, EventArgs e) => NotifyMediaChanged();
 
     private void AttachSearchPickerSelectionSources()
     {
@@ -2001,7 +2007,8 @@ internal sealed partial class RecorderSession :
             return;
         }
 
-        if (_hotkeyMap.TryGetCommand(e.Key, e.PhysicalKey, e.KeyModifiers, out var command))
+        if (_hotkeyMap.TryGetCommand(e.Key, e.PhysicalKey, e.KeyModifiers, out var command)
+            && (command != RecorderCommandKind.CaptureScreenshot || IsMediaSupported))
         {
             if (!_handledHotkeyEvents.TryGetValue(e, out _))
             {
@@ -2131,6 +2138,9 @@ internal sealed partial class RecorderSession :
                 break;
             case RecorderCommandKind.Clear:
                 Clear();
+                break;
+            case RecorderCommandKind.CaptureScreenshot:
+                _ = CaptureMediaScreenshotAsync(focused);
                 break;
             case RecorderCommandKind.CaptureAssertAuto:
                 CaptureAssertion(RecorderAssertionMode.Auto, suppressRecentDuplicate: false);

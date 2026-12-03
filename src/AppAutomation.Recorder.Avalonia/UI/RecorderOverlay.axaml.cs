@@ -64,6 +64,7 @@ internal sealed partial class RecorderOverlay : UserControl
     {
         AvaloniaXamlLoader.Load(this);
         InitializeControls();
+        InitializeMediaControls();
         InitializeStepDragDrop();
     }
 
@@ -1570,6 +1571,7 @@ internal sealed partial class RecorderOverlay : UserControl
 
     private void Refresh()
     {
+        RefreshMediaControls();
         if (_session is null)
         {
             return;

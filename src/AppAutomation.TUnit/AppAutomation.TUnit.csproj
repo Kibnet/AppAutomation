@@ -14,9 +14,13 @@
   <ItemGroup>
     <PackageReference Include="TUnit.Assertions" />
     <PackageReference Include="TUnit.Core" />
+    <!-- Use the result API without advertising consuming libraries as test applications. -->
+    <PackageReference Include="Microsoft.Testing.Platform" IncludeAssets="compile;runtime"
+                      PrivateAssets="build;buildMultitargeting;buildTransitive;contentfiles;analyzers" />
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Shared\Media\PublishedMediaRetention.cs" Link="PublishedMediaRetention.cs" />
     <ProjectReference Include="..\AppAutomation.Abstractions\AppAutomation.Abstractions.csproj" />
     <ProjectReference Include="..\AppAutomation.Session.Contracts\AppAutomation.Session.Contracts.csproj" />
   </ItemGroup>
