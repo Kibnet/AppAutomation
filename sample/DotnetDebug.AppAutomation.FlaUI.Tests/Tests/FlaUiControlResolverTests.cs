@@ -862,6 +862,91 @@ public sealed class FlaUiControlResolverTests
         }
     }
 
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task ImmediateFilterFindsOffscreenListItemAndChecksDuplicatesAcrossViewports(
+        bool duplicateTarget, bool leadingRowNeverAppears)
+    {
+        string[] captions = [duplicateTarget ? " target " : "Alpha", "Other", "Beta", "Gamma", "Target", "Delta",
+            "Other", "Epsilon", "Zeta"];
+        var bounds = new System.Drawing.Rectangle(20, 20, 180, 30);
+        var position = leadingRowNeverAppears ? 10d : 0d;
+        var hasReadTop = false;
+        var scroll = new FlaUiMultiSelectScroll(() => position, 0, 60, 0.001, 10, 0, value => position = value);
+        FlaUiMultiSelectViewportItems.Viewport Observe(double current)
+        {
+            var firstIndex = (int)current / 10;
+            var firstSlot = firstIndex == 0 && duplicateTarget && (!hasReadTop || leadingRowNeverAppears) ? 1 : 0;
+            hasReadTop |= firstIndex == 0;
+            return new(current, bounds, Enumerable.Range(firstSlot, 3 - firstSlot).Select(index =>
+                new FlaUiMultiSelectViewportItems.Observation(
+                    captions[firstIndex + index].Trim(), null, new(20, 20 + index * 10, 180, 10), firstIndex + index + 1))
+                .ToArray());
+        }
+
+        var first = Observe(position);
+        await Assert.That(first.Rows.Any(row => row.Text == "Target")).IsFalse();
+        if (leadingRowNeverAppears)
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                FlaUiMultiSelectViewportItems.ReadAll(first, scroll, Observe, requireRows: true));
+            await Assert.That(error.Message).Contains("start of the list");
+            await Assert.That(position).IsEqualTo(0d);
+            return;
+        }
+
+        var (items, current) = FlaUiMultiSelectViewportItems.ReadAll(first, scroll, Observe, requireRows: true);
+        await Assert.That(current.Position).IsEqualTo(60d);
+        var requested = new HashSet<string>(["Target"], StringComparer.OrdinalIgnoreCase);
+        if (duplicateTarget)
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => items.FindUniqueItem(requested));
+            await Assert.That(error.Message).Contains("ambiguous");
+            return;
+        }
+
+        var target = items.FindUniqueItem(requested);
+        var navigationBudget = FlaUiMultiSelectScroll.MaxScrollSteps * 2;
+        scroll.MoveTo(target.Viewport.Position, ref navigationBudget);
+        var rebound = Observe(position);
+        await Assert.That(target.Viewport.Matches(rebound)).IsTrue();
+        await Assert.That(rebound.Rows[target.Index].PositionInSet).IsEqualTo(5);
+        await Assert.That(rebound.Rows[target.Index].Text).IsEqualTo("Target");
+    }
+
+    [Test]
+    [Arguments("no scroll progress")]
+    [Arguments("UIA scroll operation failed")]
+    [Arguments("scroll step limit reached")]
+    public async Task MultiSelectTraversalReportsHowTheScrollFailed(string reason)
+    {
+        var position = 0d;
+        var providerError = new NotSupportedException("SetValue unavailable.");
+        var reachesLimit = reason == "scroll step limit reached";
+        var rejectsWrite = reason == "UIA scroll operation failed";
+        var boundary = reachesLimit ? 600d : 10d;
+        var scroll = new FlaUiMultiSelectScroll(() => position, 0, boundary, 0.001, 1, 0, target =>
+        {
+            if (rejectsWrite)
+                throw providerError;
+            if (reachesLimit)
+                position = target;
+        });
+        static FlaUiMultiSelectViewportItems.Viewport Observe(double current) => new(current, new(20, 20, 180, 30), []);
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            FlaUiMultiSelectViewportItems.ReadAll(Observe(position), scroll, Observe));
+
+        await Assert.That(error.Message).Contains(reason);
+        await Assert.That(error.Message).Contains("mode=RangeValue");
+        await Assert.That(error.Message).Contains(reachesLimit
+            ? "step=512; boundary=600; from=512; requested=<none>; read=512"
+            : rejectsWrite ? "step=1; boundary=10; from=0; requested=1; read=<unread>"
+                : "step=1; boundary=10; from=0; requested=1; read=0");
+        await Assert.That(error.InnerException).IsEqualTo(rejectsWrite ? providerError : null);
+    }
+
     private const string CalendarFallbackFixtureEnvironmentVariable =
         "APPAUTOMATION_FLAUI_CALENDAR_FALLBACK_FIXTURE";
 

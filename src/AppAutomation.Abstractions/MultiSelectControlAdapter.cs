@@ -140,7 +140,7 @@ public sealed class MultiSelectControlAdapter : IUiControlAdapter
         ArgumentNullException.ThrowIfNull(innerResolver);
 
         return new MultiSelectControl(definition.PropertyName, _parts, innerResolver, _state,
-            confirmedFilter: definition.ControlType == UiControlType.ComboBoxFilter && _parts.ApplyButtonLocator is not null);
+            isComboBoxFilter: definition.ControlType == UiControlType.ComboBoxFilter);
     }
 
     private static void ValidateParts(MultiSelectParts parts, bool allowMissingApplyButton)
@@ -172,6 +172,7 @@ public sealed class MultiSelectControlAdapter : IUiControlAdapter
         private readonly IUiControlResolver _innerResolver;
         private readonly MultiSelectState _state;
         private readonly bool _confirmedFilter;
+        private readonly bool _immediateFilter;
         private IMultiSelectItemsControl? _items;
         private bool? _lastIsOpen;
 
@@ -180,13 +181,14 @@ public sealed class MultiSelectControlAdapter : IUiControlAdapter
             MultiSelectParts parts,
             IUiControlResolver innerResolver,
             MultiSelectState state,
-            bool confirmedFilter)
+            bool isComboBoxFilter)
         {
             AutomationId = automationId;
             _parts = parts;
             _innerResolver = innerResolver;
             _state = state;
-            _confirmedFilter = confirmedFilter;
+            _confirmedFilter = isComboBoxFilter && parts.ApplyButtonLocator is not null;
+            _immediateFilter = isComboBoxFilter && parts.ApplyButtonLocator is null && parts.CancelButtonLocator is null;
         }
 
         public string AutomationId { get; }
@@ -499,7 +501,7 @@ public sealed class MultiSelectControlAdapter : IUiControlAdapter
                     _parts.ItemsKind == MultiSelectItemsKind.ComboBox
                         ? UiControlType.ComboBox
                         : UiControlType.ListBox,
-                    _parts.ItemsContainerLocator));
+                    _parts.ItemsContainerLocator) with { IsImmediateFilterItems = _immediateFilter });
         }
 
         private bool TryResolveItems(out IMultiSelectItemsControl items)
