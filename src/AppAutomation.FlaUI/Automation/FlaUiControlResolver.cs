@@ -314,7 +314,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
 
         if (typeof(TControl) == typeof(IMultiSelectItemsControl))
         {
-            return (TControl)(object)new FlaUiMultiSelectItemsControl(FindElement(definition));
+            return (TControl)(object)new FlaUiMultiSelectItemsControl(FindElement(definition), definition.IsImmediateFilterItems);
         }
 
         if (typeof(TControl) == typeof(ISearchHistoryItemsControl))
@@ -1738,15 +1738,12 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
     private sealed class FlaUiMultiSelectItemsControl : FlaUiControlBase<AutomationElement>, IMultiSelectItemsControl,
         IMultiSelectSelectionSnapshotControl
     {
-        private const int RealizationAttempts = 4;
-        private const int RealizationDelayMs = 50;
-        private const int MaxScrollSteps = 512;
-        private const int MaxStepReductions = 3;
-        private const double FastTraversalScale = 0.8 / 0.5;
-        private (MultiSelectScroll? Scroll, FlaUiMultiSelectViewportItems.Viewport Visible, MultiSelectItemSnapshot[] Items)? _lastItems;
+        private readonly bool _immediateFilter;
+        private (FlaUiMultiSelectScroll? Scroll, FlaUiMultiSelectViewportItems.Viewport Visible, MultiSelectItemSnapshot[] Items)? _lastItems;
 
-        public FlaUiMultiSelectItemsControl(AutomationElement inner) : base(inner)
+        public FlaUiMultiSelectItemsControl(AutomationElement inner, bool immediateFilter) : base(inner)
         {
+            _immediateFilter = immediateFilter;
         }
 
         public IReadOnlyList<string> Items
@@ -1770,6 +1767,9 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             {
                 var descendants = FindAutomationDescendants(Inner);
                 var visibleCheckBoxes = ReadCurrentItems(descendants);
+                if (_immediateFilter && visibleCheckBoxes.Length == 0 && ReadSingleSelection() is { } selected)
+                    return selected;
+
                 var checkBoxItems = _lastItems is null && TryReadCompleteVisibleSelection(visibleCheckBoxes, out _)
                     ? visibleCheckBoxes.Select(static item => new MultiSelectItemSnapshot(
                         item.Text, item.Control.IsChecked == true)).ToArray()
@@ -1817,6 +1817,13 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             }
 
             var scroll = FindMultiSelectScroll(Inner, descendants);
+            if (_immediateFilter && acceptSnapshot is null && scroll is not null
+                && normalizedValues.Count == 1 && visibleCheckBoxes.Length == 0 && selectableItems.Length > 0
+                && ReadAllowsMultipleSelection() != true)
+            {
+                return SetOffscreenListItem(normalizedValues, scroll, descendants);
+            }
+
             var (items, current) = ReadAllItems(visibleCheckBoxes, scroll);
             if (items.Items.Count > 0)
             {
@@ -1854,20 +1861,28 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             return RememberItems(scroll, viewport, items);
         }
 
-        private SelectableItemSnapshot[] ReadSelectableItems(AutomationElement[]? descendants = null)
+        private SelectableItemSnapshot[] ReadSelectableItems(
+            AutomationElement[]? descendants = null, System.Drawing.Rectangle? viewport = null)
         {
             var candidates = (descendants ?? FindAutomationDescendants(Inner))
                 .Where(static candidate => candidate.ControlType is ControlType.ListItem or ControlType.DataItem)
+                .Select(candidate => (Control: candidate, Bounds: viewport is null
+                    ? (System.Drawing.Rectangle?)null : TryRead(() => candidate.BoundingRectangle)))
+                .Where(candidate => viewport is not { } bounds
+                    || (candidate.Bounds is { } itemBounds
+                        && System.Drawing.Rectangle.Intersect(bounds, itemBounds) is { Width: > 0, Height: > 0 }
+                        && TryRead(() => candidate.Control.IsAvailable && !candidate.Control.IsOffscreen) == true))
                 .Select(candidate => new SelectableItemSnapshot(
-                    ReadMultiSelectItemCaption(candidate)?.Trim() ?? string.Empty,
-                    candidate,
-                    IsSelected(candidate)))
+                    ReadMultiSelectItemCaption(candidate.Control)?.Trim() ?? string.Empty,
+                    candidate.Control,
+                    viewport is null && IsSelected(candidate.Control),
+                    candidate.Bounds))
                 .Where(static item => !string.IsNullOrWhiteSpace(item.Text))
                 .ToArray();
             return FlaUiMultiSelectItemProjections.Normalize(
                 candidates,
                 static item => item.Text,
-                static item => TryRead(() => item.Control.BoundingRectangle),
+                static item => item.Bounds ?? TryRead(() => item.Control.BoundingRectangle),
                 static item => TryRead(() => item.Control.Patterns.SelectionItem.IsSupported) == true);
         }
 
@@ -1884,8 +1899,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                 return null;
 
             FlaUiMultiSelectItemProjections.ValidateRequestedItems(texts, requestedValues);
-            var allowsMultiple = TryRead(() =>
-                Inner.Patterns.Selection.PatternOrDefault?.CanSelectMultiple.Value);
+            var allowsMultiple = ReadAllowsMultipleSelection();
             if (requestedValues.Count == 1 && allowsMultiple != true)
             {
                 var target = items.Single(item => requestedValues.Contains(item.Text));
@@ -1909,6 +1923,60 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             }
 
             return texts;
+        }
+
+        private bool? ReadAllowsMultipleSelection() =>
+            TryRead(() => Inner.Patterns.Selection.PatternOrDefault?.CanSelectMultiple.Value);
+
+        private string[]? ReadSingleSelection()
+        {
+            var selected = TryRead(() => Inner.Patterns.Selection.PatternOrDefault is { } selection
+                && selection.CanSelectMultiple.Value == false ? selection.Selection.Value : null);
+            if (selected is null || selected.Length > 1)
+                return null;
+            var values = selected.Select(item => ReadMultiSelectItemCaption(item)?.Trim() ?? string.Empty).ToArray();
+            return values.Any(string.IsNullOrEmpty) ? null : values;
+        }
+
+        private string[] SetOffscreenListItem(
+            HashSet<string> requested, FlaUiMultiSelectScroll scroll, AutomationElement[] initialDescendants)
+        {
+            var (items, current) = FlaUiMultiSelectViewportItems.ReadAll(
+                ObserveSelectableViewport(scroll.ReadPosition(), initialDescendants).Viewport, scroll,
+                position => ObserveSelectableViewport(position).Viewport, requireRows: true);
+            var target = items.FindUniqueItem(requested);
+            var available = items.Items.Select(static item => item.State.Text).ToArray();
+            var viewport = target.Viewport;
+            var moved = !scroll.IsAt(viewport.Position);
+            if (moved)
+            {
+                var navigationBudget = FlaUiMultiSelectScroll.MaxScrollSteps * 2;
+                scroll.MoveTo(viewport.Position, ref navigationBudget);
+            }
+
+            var bound = ReadReboundItems(scroll, viewport, moved ? current : null,
+                position => ObserveSelectableViewport(position))[target.Index];
+            if (!IsSelected(bound.Control))
+            {
+                // Recheck the observed viewport after pointer preparation; a recycled user row
+                // must not be clicked under the identity confirmed during discovery.
+                DesktopPointer.ClickFallback(() => ReadReboundItems(scroll, viewport, previous: null,
+                        position => ObserveSelectableViewport(position))[target.Index].Control,
+                    "single-select filter item requires a user click to commit", initialTarget: bound.Control);
+            }
+            return available;
+        }
+
+        private (FlaUiMultiSelectViewportItems.Viewport Viewport, SelectableItemSnapshot[] Items) ObserveSelectableViewport(
+            double position, AutomationElement[]? descendants = null)
+        {
+            var bounds = TryRead(() => Inner.BoundingRectangle);
+            var items = ReadSelectableItems(descendants, bounds)
+                .OrderBy(static item => item.Bounds!.Value.Top).ThenBy(static item => item.Bounds!.Value.Left).ToArray();
+            var viewport = new FlaUiMultiSelectViewportItems.Viewport(position, bounds, items.Select(item =>
+                new FlaUiMultiSelectViewportItems.Observation(
+                    item.Text, null, item.Bounds!.Value, ReadPositionInSet(item.Control))).ToArray());
+            return (viewport, items);
         }
 
         private static bool IsSelected(AutomationElement item)
@@ -1948,7 +2016,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         }
 
         private MultiSelectItemSnapshot[] RememberItems(
-            MultiSelectScroll? scroll, FlaUiMultiSelectViewportItems.Viewport visible, FlaUiMultiSelectViewportItems items)
+            FlaUiMultiSelectScroll? scroll, FlaUiMultiSelectViewportItems.Viewport visible, FlaUiMultiSelectViewportItems items)
         {
             var snapshot = items.Items.Select(static item => new MultiSelectItemSnapshot(
                 item.State.Text, item.IsChecked == true)).ToArray();
@@ -1957,102 +2025,11 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         }
 
         private (FlaUiMultiSelectViewportItems Items, FlaUiMultiSelectViewportItems.Viewport Current) ReadAllItems(
-            MultiSelectCheckBox[] initialItems, MultiSelectScroll? scroll)
+            MultiSelectCheckBox[] initialItems, FlaUiMultiSelectScroll? scroll)
         {
             var position = scroll?.ReadPosition() ?? 0;
-            var current = ObserveViewport(position, initialItems, scroll is not null);
-            // A popup can remember a nonzero offset. Verify the way back as well: moving the
-            // scrollbar alone does not make a tree read at the top trustworthy.
-            if (scroll is not null)
-            {
-                for (var attempt = 1; attempt < RealizationAttempts && current.HasKnownGap; attempt++)
-                {
-                    Thread.Sleep(RealizationDelayMs);
-                    if (scroll.IsAt(position))
-                        current = current.Include(ObserveViewport(position, ReadCurrentItems(), trackPosition: true));
-                }
-                if (current.HasKnownGap)
-                    throw new InvalidOperationException("Multi-select item traversal could not read all rows in the initial viewport.");
-
-                current = Traverse(scroll, current, forward: false);
-            }
-
-            var items = new FlaUiMultiSelectViewportItems();
-            current = items.Append(current, overlap: 0);
-            if (scroll is not null)
-                current = Traverse(scroll, current, forward: true, items);
-            return (items, current);
-        }
-
-        private FlaUiMultiSelectViewportItems.Viewport Traverse(
-            MultiSelectScroll scroll,
-            FlaUiMultiSelectViewportItems.Viewport current,
-            bool forward,
-            FlaUiMultiSelectViewportItems? items = null)
-        {
-            var boundary = forward ? scroll.Maximum : scroll.Minimum;
-            var increment = scroll.InitialTraversalIncrement;
-            var canIncrease = scroll.CanIncreaseTraversalIncrement;
-            for (var step = 0; !scroll.At(current.Position, boundary); step++)
-            {
-                if (step == MaxScrollSteps || !scroll.TryStep(current.Position, forward, out var position, increment))
-                    throw new InvalidOperationException("Multi-select items could not be read across the full scroll range.");
-
-                var observed = TryReadMovedViewport(scroll, current, position, forward, scroll.At(position, boundary));
-                for (var retry = 0; observed is null && retry < MaxStepReductions; retry++)
-                {
-                    if (!scroll.TryShorterStep(current.Position, position, forward, out position))
-                        break;
-                    increment = Math.Abs(position - current.Position);
-                    canIncrease = false;
-                    observed = TryReadMovedViewport(scroll, current, position, forward, scroll.At(position, boundary));
-                }
-                if (observed is not { } observation)
-                    throw new InvalidOperationException("Multi-select item traversal could not verify continuous row coverage across viewports.");
-
-                var (viewport, overlap) = observation;
-                // RangeValue steps are not necessarily in pixels. Grow them only when the
-                // previous confirmed viewport kept a substantial overlap.
-                if (canIncrease && overlap >= 3 && overlap * 3 >= 2 * Math.Min(current.Rows.Length, viewport.Rows.Length))
-                    increment = Math.Min(2 * Math.Abs(position - current.Position), scroll.Maximum - scroll.Minimum);
-                current = items?.Append(viewport, overlap) ?? viewport;
-            }
-
-            return current;
-        }
-
-        private (FlaUiMultiSelectViewportItems.Viewport Viewport, int Overlap)? TryReadMovedViewport(
-            MultiSelectScroll scroll, FlaUiMultiSelectViewportItems.Viewport previous, double position, bool forward, bool boundary)
-        {
-            FlaUiMultiSelectViewportItems.Viewport? accepted = null;
-            var overlap = 0;
-            var expectedShift = scroll.GetExpectedShift(previous.Position, position);
-            int? FindOverlap(FlaUiMultiSelectViewportItems.Viewport sample) => forward
-                ? FlaUiMultiSelectViewportItems.FindOverlap(previous, sample, expectedShift)
-                : FlaUiMultiSelectViewportItems.FindOverlap(sample, previous, expectedShift);
-
-            for (var attempt = 0; attempt < RealizationAttempts; attempt++)
-            {
-                if (attempt > 0)
-                    Thread.Sleep(RealizationDelayMs);
-                if (!scroll.IsAt(position))
-                    continue;
-
-                var sample = ObserveViewport(position, ReadCurrentItems(), trackPosition: true);
-                if (!scroll.IsAt(position) || (accepted is not null && previous.ContainsUnmovedRowsOf(sample)))
-                    continue;
-
-                // At a boundary, include rows realized late without losing earlier matches
-                // when an intermediate sample temporarily omits some of them.
-                var combined = accepted?.Include(sample) ?? sample;
-                if (FindOverlap(combined) is not { } shared)
-                    continue;
-                if (!boundary)
-                    return (combined, shared);
-                (accepted, overlap) = (combined, shared);
-            }
-
-            return accepted is not null && scroll.IsAt(position) ? (accepted, overlap) : null;
+            return FlaUiMultiSelectViewportItems.ReadAll(ObserveViewport(position, initialItems, scroll is not null), scroll,
+                next => ObserveViewport(next, ReadCurrentItems(), trackPosition: true));
         }
 
         private FlaUiMultiSelectViewportItems.Viewport ObserveViewport(
@@ -2075,11 +2052,11 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             FlaUiMultiSelectViewportItems items,
             FlaUiMultiSelectViewportItems.Viewport current,
             IReadOnlySet<string> requestedValues,
-            MultiSelectScroll? scroll)
+            FlaUiMultiSelectScroll? scroll)
         {
             // Prove uniqueness across all viewports before changing the first checkbox.
             var changes = items.PlanChanges(requestedValues);
-            var navigationBudget = MaxScrollSteps * 2;
+            var navigationBudget = FlaUiMultiSelectScroll.MaxScrollSteps * 2;
             foreach (var viewport in changes.GroupBy(static change => change.Item.Viewport)
                          .OrderByDescending(static group => group.Key.Position))
             {
@@ -2087,7 +2064,11 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                 var moved = scroll is not null && !scroll.IsAt(target.Position);
                 if (moved)
                     scroll!.MoveTo(target.Position, ref navigationBudget);
-                var visible = ReadReboundItems(scroll, target, moved ? current : null);
+                var visible = ReadReboundItems(scroll, target, moved ? current : null, position =>
+                {
+                    var checkBoxes = ReadCurrentItems();
+                    return (ObserveViewport(position, checkBoxes, scroll is not null, readSelection: false), checkBoxes);
+                });
                 foreach (var (item, shouldBeChecked) in viewport)
                 {
                     var checkBox = visible[item.Index];
@@ -2101,20 +2082,20 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             return changes.Length == 0 ? current : items.WithCurrentSelection(current);
         }
 
-        private MultiSelectCheckBox[] ReadReboundItems(
-            MultiSelectScroll? scroll,
+        private static T[] ReadReboundItems<T>(
+            FlaUiMultiSelectScroll? scroll,
             FlaUiMultiSelectViewportItems.Viewport target,
-            FlaUiMultiSelectViewportItems.Viewport? previous)
+            FlaUiMultiSelectViewportItems.Viewport? previous,
+            Func<double, (FlaUiMultiSelectViewportItems.Viewport Viewport, T[] Items)> observe)
         {
-            for (var attempt = 0; attempt < RealizationAttempts; attempt++)
+            for (var attempt = 0; attempt < FlaUiMultiSelectScroll.RealizationAttempts; attempt++)
             {
                 if (attempt > 0)
-                    Thread.Sleep(RealizationDelayMs);
-                var checkBoxes = ReadCurrentItems();
-                var sample = ObserveViewport(target.Position, checkBoxes, scroll is not null, readSelection: false);
+                    Thread.Sleep(FlaUiMultiSelectScroll.RealizationDelayMs);
+                var (sample, items) = observe(target.Position);
                 if ((scroll?.IsAt(target.Position) ?? true) && target.Matches(sample)
                     && (previous is null || !previous.ContainsUnmovedRowsOf(sample)))
-                    return checkBoxes;
+                    return items;
             }
 
             throw new InvalidOperationException("Multi-select checkboxes could not be rebound to their observed viewport.");
@@ -2197,7 +2178,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                     [], visible.Select(static item => item.Text).ToArray(), selectedTexts);
         }
 
-        private static MultiSelectScroll? FindMultiSelectScroll(AutomationElement root, AutomationElement[] descendants)
+        private static FlaUiMultiSelectScroll? FindMultiSelectScroll(AutomationElement root, AutomationElement[] descendants)
         {
             if (FindVerticalScrollPattern(root, descendants) is { } source)
             {
@@ -2222,7 +2203,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                 smallChange = 0;
             // LargeChange can be smaller than a viewport and the range need not be in pixels.
             var rangeStep = largeChange > 0 && double.IsFinite(largeChange) ? Math.Clamp(smallChange, largeChange / 2, largeChange)
-                : smallChange > 0 ? smallChange : (maximum - minimum) / MaxScrollSteps;
+                : smallChange > 0 ? smallChange : (maximum - minimum) / FlaUiMultiSelectScroll.MaxScrollSteps;
             return new(() => range.Value.Value, minimum, maximum, Math.Min(0.001, rangeStep / 100),
                 rangeStep, 0, range.SetValue);
         }
@@ -2346,149 +2327,6 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             return normalized.ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
 
-        private sealed class MultiSelectScroll(
-            Func<double> readPosition, double minimum, double maximum, double tolerance, double step,
-            double pixelsPerUnit, Action<double> setPosition, Action<ScrollAmount>? scroll = null)
-        {
-            private bool _canSetPosition = true;
-            private bool _useAbsoluteSteps = step > 0;
-            private bool _useSmallIncrements = true;
-
-            public double Minimum => minimum;
-            public double Maximum => maximum;
-
-            public double InitialTraversalIncrement => pixelsPerUnit > 0 ? step * FastTraversalScale : step;
-
-            public bool CanIncreaseTraversalIncrement => scroll is null;
-
-            public double ReadPosition()
-            {
-                var position = readPosition();
-                return double.IsFinite(position) && position >= minimum - tolerance && position <= maximum + tolerance
-                    ? position
-                    : throw new InvalidOperationException("Multi-select scrollbar did not report a valid position.");
-            }
-
-            public bool At(double first, double second) => Math.Abs(first - second) <= tolerance;
-
-            public bool IsAt(double position) => At(ReadPosition(), position);
-
-            public double? GetExpectedShift(double from, double to) =>
-                pixelsPerUnit > 0 ? Math.Abs(to - from) * pixelsPerUnit : null;
-
-            public bool TryStep(double from, bool forward, out double position, double? increment = null)
-            {
-                if (_useAbsoluteSteps)
-                {
-                    var distance = increment ?? step;
-                    var boundary = forward ? maximum : minimum;
-                    // Avoid a final fractional-pixel step that could leave the same realized rows.
-                    var target = pixelsPerUnit > 0 && Math.Abs(boundary - from) <= distance * 1.1
-                        ? boundary : Math.Clamp(from + (forward ? distance : -distance), minimum, maximum);
-                    if (TrySetPosition(target) && WaitForPosition(p => Past(p, from, forward), out position))
-                        return true;
-                    if (scroll is not null)
-                        _useAbsoluteSteps = false;
-                }
-
-                position = from;
-                if (scroll is null)
-                    return false;
-
-                if (_useSmallIncrements)
-                {
-                    var amount = forward ? ScrollAmount.SmallIncrement : ScrollAmount.SmallDecrement;
-                    if (TryScroll(() => scroll(amount)) && WaitForPosition(p => Past(p, from, forward), out position))
-                        return true;
-                    _useSmallIncrements = false;
-                }
-
-                var page = forward ? ScrollAmount.LargeIncrement : ScrollAmount.LargeDecrement;
-                return TryScroll(() => scroll(page)) && WaitForPosition(p => Past(p, from, forward), out position);
-            }
-
-            public bool TryShorterStep(double from, double attempted, bool forward, out double position)
-            {
-                position = from;
-                // Retry the original increment before spending the remaining attempts on smaller steps.
-                var distance = Math.Abs(attempted - from);
-                var shorter = distance > step + tolerance && step > 0
-                    ? step : distance / 2;
-                return TrySetPosition(from + (forward ? shorter : -shorter))
-                    && WaitForPosition(p => Past(p, from, forward) && Past(attempted, p, forward), out position);
-            }
-
-            public void MoveTo(double target, ref int remainingSteps)
-            {
-                if (IsAt(target) || TrySetPosition(target) && WaitForPosition(p => At(p, target), out _))
-                    return;
-                if (Follow(target, ref remainingSteps))
-                    return;
-
-                // Quantized providers can miss a target when approaching it from the bottom.
-                // Replaying the forward path is a fallback, with one budget shared by all changes.
-                if ((TrySetPosition(minimum) && WaitForPosition(p => At(p, minimum), out _)
-                     || Follow(minimum, ref remainingSteps)) && Follow(target, ref remainingSteps))
-                    return;
-
-                throw new InvalidOperationException("Multi-select items could not return to an observed viewport.");
-            }
-
-            private bool Follow(double target, ref int remainingSteps)
-            {
-                var position = ReadPosition();
-                var forward = position < target;
-                while (!At(position, target))
-                {
-                    if (remainingSteps <= 0 || Past(position, target, forward))
-                        return false;
-                    remainingSteps--;
-                    if (!TryStep(position, forward, out position))
-                        return false;
-                }
-
-                return true;
-            }
-
-            private bool Past(double position, double reference, bool forward) =>
-                (forward ? position - reference : reference - position) > tolerance;
-
-            private bool TrySetPosition(double position) =>
-                _canSetPosition && (_canSetPosition = TryScroll(() => setPosition(position)));
-
-            private bool WaitForPosition(Func<double, bool> isReady, out double position)
-            {
-                for (var attempt = 0; attempt < RealizationAttempts; attempt++)
-                {
-                    if (attempt > 0)
-                        Thread.Sleep(RealizationDelayMs);
-                    position = ReadPosition();
-                    if (isReady(position))
-                        return true;
-                }
-
-                position = default;
-                return false;
-            }
-
-            private static bool TryScroll(Action action)
-            {
-                try
-                {
-                    action();
-                    return true;
-                }
-                catch (Exception exception) when (
-                    (exception is System.Runtime.InteropServices.COMException or System.NotSupportedException
-                        or global::FlaUI.Core.Exceptions.NotSupportedException or NotImplementedException
-                        or InvalidOperationException or ArgumentException)
-                    && !DesktopPointer.IsTerminalFailure(exception))
-                {
-                    return false;
-                }
-            }
-        }
-
         private sealed record MultiSelectCheckBox(
             string Text,
             AutomationElement Element,
@@ -2500,7 +2338,8 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         private sealed record SelectableItemSnapshot(
             string Text,
             AutomationElement Control,
-            bool IsSelected);
+            bool IsSelected,
+            System.Drawing.Rectangle? Bounds);
     }
 
     private sealed class FlaUiSearchHistoryItemsControl : ISearchHistoryItemsControl, ISearchHistoryPopupControl

@@ -5,6 +5,7 @@ namespace AppAutomation.FlaUI.Automation;
 internal sealed class FlaUiMultiSelectViewportItems
 {
     private const int GeometryTolerance = 2;
+    private const int MaxStepReductions = 3;
 
     internal readonly record struct Observation(string Text, bool? IsChecked, Rectangle Bounds, int PositionInSet = 0);
 
@@ -93,6 +94,150 @@ internal sealed class FlaUiMultiSelectViewportItems
 
     internal IReadOnlyList<Item> Items => _items;
 
+    internal static (FlaUiMultiSelectViewportItems Items, Viewport Current) ReadAll(
+        Viewport current, FlaUiMultiSelectScroll? scroll, Func<double, Viewport> observe, bool requireRows = false)
+    {
+        if (scroll is not null)
+        {
+            current = ReadCompleteViewport(current, scroll, observe, requireRows);
+            // A popup can remember a nonzero offset. Verify the way back as well.
+            if (!scroll.At(current.Position, scroll.Minimum))
+            {
+                current = Traverse(scroll, current, forward: false, observe);
+                current = ReadCompleteViewport(current, scroll, observe, requireRows);
+            }
+        }
+
+        var items = new FlaUiMultiSelectViewportItems();
+        current = items.Append(current, overlap: 0);
+        if (scroll is not null)
+            current = Traverse(scroll, current, forward: true, observe, items);
+        return (items, current);
+    }
+
+    private static Viewport ReadCompleteViewport(
+        Viewport current, FlaUiMultiSelectScroll scroll, Func<double, Viewport> observe, bool requireRows)
+    {
+        var position = current.Position;
+        var atMinimum = scroll.At(position, scroll.Minimum);
+        bool MissingFirstRow(Viewport viewport) => atMinimum && viewport.Rows is [{ PositionInSet: > 1 }, ..];
+        bool MissingRows(Viewport viewport) => MissingFirstRow(viewport) || viewport.HasKnownGap
+            || requireRows && viewport.Rows.Length == 0;
+
+        for (var attempt = 1; attempt < FlaUiMultiSelectScroll.RealizationAttempts && MissingRows(current); attempt++)
+        {
+            Thread.Sleep(FlaUiMultiSelectScroll.RealizationDelayMs);
+            if (!scroll.IsAt(position))
+                continue;
+
+            var sample = observe(position);
+            if (!scroll.IsAt(position))
+                continue;
+
+            current = MissingFirstRow(current) && sample.Rows is [{ PositionInSet: 1 }, ..]
+                ? sample : current.Include(sample);
+        }
+
+        if (MissingRows(current))
+            throw new InvalidOperationException(atMinimum
+                ? "Popup item traversal could not verify the start of the list at the minimum scroll position."
+                : "Popup item traversal could not read all rows in the initial viewport.");
+
+        return current;
+    }
+
+    private static Viewport Traverse(
+        FlaUiMultiSelectScroll scroll, Viewport current, bool forward, Func<double, Viewport> observe,
+        FlaUiMultiSelectViewportItems? items = null)
+    {
+        var boundary = forward ? scroll.Maximum : scroll.Minimum;
+        var increment = scroll.InitialTraversalIncrement;
+        var canIncrease = scroll.CanIncreaseTraversalIncrement;
+        for (var step = 0; !scroll.At(current.Position, boundary); step++)
+        {
+            if (step == FlaUiMultiSelectScroll.MaxScrollSteps)
+                throw scroll.TraversalFailure(step, boundary, current.Position, "scroll step limit reached", attempted: false);
+
+            double position;
+            bool moved;
+            try
+            {
+                moved = scroll.TryStep(current.Position, forward, out position, increment);
+            }
+            catch (Exception exception) when (FlaUiMultiSelectScroll.IsProviderFailure(exception))
+            {
+                throw scroll.TraversalFailure(step + 1, boundary, current.Position, exception: exception);
+            }
+            if (!moved)
+                throw scroll.TraversalFailure(step + 1, boundary, current.Position);
+
+            (Viewport Viewport, int Overlap)? observed;
+            try
+            {
+                observed = TryReadMovedViewport(scroll, current, position, forward, scroll.At(position, boundary), observe);
+                for (var retry = 0; observed is null && retry < MaxStepReductions; retry++)
+                {
+                    if (!scroll.TryShorterStep(current.Position, position, forward, out position))
+                        break;
+                    increment = Math.Abs(position - current.Position);
+                    canIncrease = false;
+                    observed = TryReadMovedViewport(scroll, current, position, forward, scroll.At(position, boundary), observe);
+                }
+            }
+            catch (Exception exception) when (FlaUiMultiSelectScroll.IsProviderFailure(exception))
+            {
+                throw scroll.TraversalFailure(step + 1, boundary, current.Position,
+                    "UIA failed while observing the moved viewport", exception);
+            }
+            if (observed is not { } observation)
+                throw scroll.TraversalFailure(step + 1, boundary, current.Position,
+                    "continuous row coverage could not be verified");
+
+            var (viewport, overlap) = observation;
+            // RangeValue steps are not necessarily in pixels. Grow them only when the
+            // previous confirmed viewport kept a substantial overlap.
+            if (canIncrease && overlap >= 3 && overlap * 3 >= 2 * Math.Min(current.Rows.Length, viewport.Rows.Length))
+                increment = Math.Min(2 * Math.Abs(position - current.Position), scroll.Maximum - scroll.Minimum);
+            current = items?.Append(viewport, overlap) ?? viewport;
+        }
+
+        return current;
+    }
+
+    private static (Viewport Viewport, int Overlap)? TryReadMovedViewport(
+        FlaUiMultiSelectScroll scroll, Viewport previous, double position, bool forward, bool boundary,
+        Func<double, Viewport> observe)
+    {
+        Viewport? accepted = null;
+        var overlap = 0;
+        var expectedShift = scroll.GetExpectedShift(previous.Position, position);
+        int? FindSharedRows(Viewport sample) => forward
+            ? FindOverlap(previous, sample, expectedShift)
+            : FindOverlap(sample, previous, expectedShift);
+
+        for (var attempt = 0; attempt < FlaUiMultiSelectScroll.RealizationAttempts; attempt++)
+        {
+            if (attempt > 0)
+                Thread.Sleep(FlaUiMultiSelectScroll.RealizationDelayMs);
+            if (!scroll.IsAt(position))
+                continue;
+
+            var sample = observe(position);
+            if (!scroll.IsAt(position) || (accepted is not null && previous.ContainsUnmovedRowsOf(sample)))
+                continue;
+
+            // At a boundary, include rows realized late without losing earlier matches.
+            var combined = accepted?.Include(sample) ?? sample;
+            if (FindSharedRows(combined) is not { } shared)
+                continue;
+            if (!boundary)
+                return (combined, shared);
+            (accepted, overlap) = (combined, shared);
+        }
+
+        return accepted is not null && scroll.IsAt(position) ? (accepted, overlap) : null;
+    }
+
     internal Viewport Append(Viewport viewport, int overlap)
     {
         var start = _items.Count - overlap;
@@ -123,6 +268,12 @@ internal sealed class FlaUiMultiSelectViewportItems
         return _items.Select(item => (Item: item, ShouldBeChecked: requested.Contains(item.State.Text)))
             .Where(static change => change.Item.IsChecked != change.ShouldBeChecked)
             .ToArray();
+    }
+
+    internal Item FindUniqueItem(IReadOnlySet<string> requested)
+    {
+        FlaUiMultiSelectItemProjections.ValidateRequestedItems(_items.Select(static item => item.State.Text), requested);
+        return _items.Single(item => requested.Contains(item.State.Text));
     }
 
     internal static int? FindOverlap(Viewport earlier, Viewport later, double? expectedShift)
