@@ -16,9 +16,12 @@
     <PackageVersion Include="Eremex.Avalonia.Themes.DeltaDesign" Version="1.4.34" />
     <PackageVersion Include="FlaUI.Core" Version="5.0.0" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.10" />
+    <PackageVersion Include="Microsoft.Testing.Platform" Version="2.3.2" />
+    <PackageVersion Include="Microsoft.Windows.CsWin32" Version="0.3.371" />
     <PackageVersion Include="FlaUI.UIA3" Version="5.0.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.3.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Scripting" Version="5.3.0" />
+    <PackageVersion Include="System.Drawing.Common" Version="8.0.10" />
     <PackageVersion Include="TUnit" Version="1.61.29" />
     <PackageVersion Include="TUnit.Assertions" Version="1.61.29" />
     <PackageVersion Include="TUnit.Core" Version="1.61.29" />

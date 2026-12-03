@@ -17,7 +17,8 @@ internal enum RecorderCommandKind
     ToggleOverlayMinimize = 9,
     CaptureCheckpoint = 10,
     CaptureCheckpointAssertion = 11,
-    BeginCheckTargetSelection = 12
+    BeginCheckTargetSelection = 12,
+    CaptureScreenshot = 13
 }
 
 internal sealed class RecorderHotkeyMap
@@ -70,7 +71,8 @@ internal sealed class RecorderHotkeyMap
             [RecorderCommandKind.CaptureAssertExists] = hotkeys.CaptureAssertExists,
             [RecorderCommandKind.BeginCheckTargetSelection] = hotkeys.BeginCheckTargetSelection,
             [RecorderCommandKind.CaptureCheckpoint] = hotkeys.CaptureCheckpoint,
-            [RecorderCommandKind.CaptureCheckpointAssertion] = hotkeys.CaptureCheckpointAssertion
+            [RecorderCommandKind.CaptureCheckpointAssertion] = hotkeys.CaptureCheckpointAssertion,
+            [RecorderCommandKind.CaptureScreenshot] = hotkeys.CaptureScreenshot
         };
     }
 
@@ -150,6 +152,7 @@ internal sealed class RecorderHotkeyMap
             RecorderCommandKind.ToggleOverlayMinimize => "Overlay",
             RecorderCommandKind.CaptureCheckpoint => "Remember Value",
             RecorderCommandKind.CaptureCheckpointAssertion => "Compare Checkpoint",
+            RecorderCommandKind.CaptureScreenshot => "Screenshot",
             _ => command.ToString()
         };
     }

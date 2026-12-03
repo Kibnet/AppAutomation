@@ -300,6 +300,21 @@
                                    Foreground="{DynamicResource RecorderMuted}"
                                    TextWrapping="Wrap" />
                     </Grid>
+                    <StackPanel x:Name="RecorderMediaPanel" Spacing="4" IsVisible="False">
+                        <WrapPanel Orientation="Horizontal">
+                            <Button x:Name="MediaScreenshotButton"
+                                    Content="Screenshot" Padding="8,3" Margin="0,0,8,0"
+                                    automation:AutomationProperties.AutomationId="RecorderMediaScreenshot" />
+                            <Button x:Name="MediaVideoButton"
+                                    Content="Record video" Padding="8,3" Margin="0,0,8,0"
+                                    automation:AutomationProperties.AutomationId="RecorderMediaVideo" />
+                            <Button x:Name="MediaOpenFolderButton"
+                                    Content="Open folder" Padding="8,3"
+                                    automation:AutomationProperties.AutomationId="RecorderMediaOpenFolder" />
+                        </WrapPanel>
+                        <TextBlock x:Name="MediaStatusText"
+                                   Foreground="{DynamicResource RecorderMuted}" TextWrapping="Wrap" />
+                    </StackPanel>
                 </StackPanel>
 
                 <Border Grid.Row="4"

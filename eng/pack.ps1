@@ -21,6 +21,7 @@ $projects = @(
     "src\AppAutomation.Abstractions\AppAutomation.Abstractions.csproj",
     "src\AppAutomation.Authoring\AppAutomation.Authoring.csproj",
     "src\AppAutomation.Session.Contracts\AppAutomation.Session.Contracts.csproj",
+    "src\AppAutomation.Windows.Media\AppAutomation.Windows.Media.csproj",
     "src\AppAutomation.TUnit\AppAutomation.TUnit.csproj",
     "src\AppAutomation.FlaUI\AppAutomation.FlaUI.csproj",
     "src\AppAutomation.Avalonia.Headless\AppAutomation.Avalonia.Headless.csproj",

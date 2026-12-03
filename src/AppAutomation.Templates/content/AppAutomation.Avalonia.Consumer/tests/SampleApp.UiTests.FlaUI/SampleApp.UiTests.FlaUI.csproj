@@ -8,6 +8,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Preserve TUnit's existing registration slot; only enrich its results before publication. -->
+    <TestingPlatformBuilderHook Update="6ADF853A-6945-4A06-9A4B-D99BC1DC1094"
+                                TypeFullName="SampleApp.UiTests.FlaUI.FailureMediaRegistration" />
     <PackageReference Include="AppAutomation.Abstractions" Version="__APPAUTOMATION_VERSION__" />
     <PackageReference Include="AppAutomation.FlaUI" Version="__APPAUTOMATION_VERSION__" />
     <PackageReference Include="AppAutomation.TUnit" Version="__APPAUTOMATION_VERSION__" />

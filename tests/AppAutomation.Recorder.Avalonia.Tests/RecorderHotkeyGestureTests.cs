@@ -14,6 +14,45 @@ namespace AppAutomation.Recorder.Avalonia.Tests;
 public sealed class RecorderHotkeyGestureTests
 {
     [Test]
+    public async Task ScreenshotShortcutIsOptInAndCannotReplaceAnExistingCommand()
+    {
+        var defaults = RecorderHotkeys.Default;
+        var unset = RecorderHotkeySettings.CreateEffective(defaults, overrides: null);
+        var collision = RecorderHotkeySettings.CreateEffective(defaults,
+            RecorderHotkeySettings.FromGestures(new Dictionary<RecorderCommandKind, string?>
+            {
+                [RecorderCommandKind.CaptureScreenshot] = defaults.Save
+            }));
+        var assigned = RecorderHotkeySettings.CreateEffective(defaults,
+            RecorderHotkeySettings.FromGestures(new Dictionary<RecorderCommandKind, string?>
+            {
+                [RecorderCommandKind.CaptureScreenshot] = "Ctrl+Alt+Y"
+            }));
+
+        await Assert.That(unset.ToMap().Shortcuts.ContainsKey(RecorderCommandKind.CaptureScreenshot)).IsFalse();
+        await Assert.That(collision.Validate().ErrorMessage).Contains("Screenshot");
+        await Assert.That(assigned.ToMap().TryGetCommand(Key.Y, KeyModifiers.Control | KeyModifiers.Alt, out var command)).IsTrue();
+        await Assert.That(command).IsEqualTo(RecorderCommandKind.CaptureScreenshot);
+        await Assert.That(assigned.ToMap().GetDisplayText(RecorderCommandKind.Save)).IsEqualTo(defaults.Save);
+
+        var directory = Directory.CreateTempSubdirectory("recorder-screenshot-keys-");
+        var path = Path.Combine(directory.FullName, "hotkeys.json");
+        try
+        {
+            await new RecorderHotkeySettingsStore(path).SaveAsync(assigned.CreateOverridesAgainst(defaults));
+            var restored = RecorderHotkeySettings.CreateEffective(defaults,
+                await new RecorderHotkeySettingsStore(path).LoadAsync());
+            await Assert.That(restored.ToMap().GetDisplayText(RecorderCommandKind.CaptureScreenshot)).IsEqualTo("Ctrl+Alt+Y");
+            await Assert.That(restored.ToMap().GetDisplayText(RecorderCommandKind.Save)).IsEqualTo(defaults.Save);
+        }
+        finally
+        {
+            File.Delete(path);
+            directory.Delete(recursive: false);
+        }
+    }
+
+    [Test]
     [Arguments(Key.E, true, "text")]
     [Arguments(Key.E, false, "text")]
     [Arguments(Key.T, true, "text")]

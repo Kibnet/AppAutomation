@@ -1,5 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
-
   <PropertyGroup>
     <TargetFramework>net10.0-windows7.0</TargetFramework>
     <OutputType>Exe</OutputType>
@@ -11,6 +10,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Preserve TUnit's existing registration slot; only enrich its results before publication. -->
+    <TestingPlatformBuilderHook Update="6ADF853A-6945-4A06-9A4B-D99BC1DC1094"
+                                TypeFullName="DotnetDebug.AppAutomation.FlaUI.Tests.FailureMediaRegistration" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <PackageReference Include="FlaUI.Core" />
     <PackageReference Include="FlaUI.UIA3" />

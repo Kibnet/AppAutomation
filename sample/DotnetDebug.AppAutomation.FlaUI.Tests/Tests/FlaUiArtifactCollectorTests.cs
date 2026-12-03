@@ -11,6 +11,35 @@ namespace DotnetDebug.AppAutomation.FlaUI.Tests.Tests.UIAutomationTests;
 public sealed class FlaUiArtifactCollectorTests
 {
     [Test]
+    [Arguments("pass")]
+    [Arguments("short-failure")]
+    [Arguments("full-length-failure")]
+    [NotInParallel("DesktopUi")]
+    public async Task FailureMediaDesktopSmoke(string scenario)
+    {
+        if (Environment.GetEnvironmentVariable("APPAUTOMATION_FAILURE_MEDIA_DESKTOP_SMOKE") != "1")
+        {
+            Skip.Test("Opt-in sample for the FlaUI failure media batch.");
+            return;
+        }
+
+        DesktopUiAvailabilityGuard.SkipIfUnavailable();
+        using var session = DesktopAppSession.Launch(DotnetDebugAppLaunchHost.CreateDesktopLaunchOptions());
+        var page = MainWindowFlaUiPageFactory.Create(session);
+        page.EnterText(static page => page.NumbersInput, "111");
+        if (scenario == "full-length-failure")
+            await Task.Delay(TimeSpan.FromSeconds(16));
+        page.EnterText(static page => page.NumbersInput, "222");
+        if (scenario == "full-length-failure")
+            await Task.Delay(TimeSpan.FromSeconds(16));
+        page.EnterText(static page => page.NumbersInput, "333");
+        // Keep the final marker visible long enough to make it an independent
+        // visual checkpoint in the optional capture smoke, not a replay wait.
+        await Task.Delay(TimeSpan.FromMilliseconds(250));
+        await Assert.That(page.NumbersInput.Text).IsEqualTo(scenario == "pass" ? "333" : "intentional-failure");
+    }
+
+    [Test]
     [NotInParallel("DesktopUi")]
     public async Task CollectAsync_ReturnsFlaUiSpecificArtifacts()
     {
