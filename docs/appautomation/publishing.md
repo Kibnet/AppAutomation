@@ -11,6 +11,7 @@ The following go into the local package folder:
 - `AppAutomation.Abstractions`
 - `AppAutomation.Authoring`
 - `AppAutomation.Session.Contracts`
+- `AppAutomation.Windows.Media`
 - `AppAutomation.TUnit`
 - `AppAutomation.Avalonia.Headless`
 - `AppAutomation.Recorder.Avalonia`
@@ -67,7 +68,17 @@ Smoke now validates four things:
 3. the CLI tool installs through a local tool manifest;
 4. `dotnet tool run appautomation doctor --strict` succeeds after smoke applies scripted completion of generated `TestHost` placeholders; untouched `dotnet new` output is expected to remain non-strict until the consumer replaces placeholders.
 
-## Publish
+## Trusted Publishing from GitHub
+
+The `nuget` job in `publish-packages.yml` uses GitHub OIDC to obtain a temporary nuget.org API key immediately before uploading packages and symbols. The build job has no OIDC permission. GitHub Packages and release assets use the repository's `GITHUB_TOKEN`.
+
+1. In GitHub, configure the `nuget` environment with deployment rules for the `master` branch and release tags in the three formats listed above. Anyone allowed to create a matching tag is trusted to select its commit.
+2. In [NuGet Trusted Publishing](https://www.nuget.org/account/trustedpublishing), select the package owner `Kibnet`, provider GitHub Actions, repository owner `Kibnet`, repository `AppAutomation`, workflow file `publish-packages.yml` and environment `nuget`. Scope the policy to `AppAutomation.*`. Allow new package IDs only when introducing a package. Check for overlapping policies before enabling the workflow.
+3. In **Actions → publish-packages → Run workflow**, select `master`, choose `verify` for `publish`, and leave the version empty. The `nuget` job should show a successful token exchange and a skipped push. No packages, releases or release assets are created by this check.
+
+If login fails, check the NuGet policy status, the username passed to the action, the environment's deployment rules, and the repository and workflow names. A successful login verifies the trust relationship. Check actual package versions and symbols at the next release. Older tags retain their original workflow. Once a real release succeeds, review other users of the old key before removing the old repository secret or revoking the key on nuget.org.
+
+## Local publish
 
 ```powershell
 pwsh -File eng/publish-nuget.ps1 `
@@ -82,11 +93,7 @@ pwsh -File eng/publish-nuget.ps1 `
 
 `publish-packages.yml` also supports an explicit repair path through `workflow_dispatch`.
 
-Use `publish=true` only for an already existing GitHub release of that version:
-
-- the workflow re-runs restore/build/test/pack/smoke/publish;
-- then it attaches `.nupkg` and `.snupkg` files to the existing release;
-- it does not create a new release for an arbitrary ref and should fail if the canonical release/tag does not exist.
+The default `publish=false` validates a version without obtaining a key. Use `publish=true` only when you intend to publish that version. It uploads packages to nuget.org, finds the corresponding GitHub release (or creates it at the selected commit), pushes to GitHub Packages and attaches packages, symbols and the skill archive. Recovery is restricted to the same trusted refs as release publishing. The workflow accepts only the official nuget.org feed. For corporate feeds, use the local script with the feed's own credential.
 
 ## Published Consumer Verification
 
@@ -142,6 +149,7 @@ Publishing without these steps is not considered validated.
 - `AppAutomation.Abstractions`
 - `AppAutomation.Authoring`
 - `AppAutomation.Session.Contracts`
+- `AppAutomation.Windows.Media`
 - `AppAutomation.TUnit`
 - `AppAutomation.Avalonia.Headless`
 - `AppAutomation.Recorder.Avalonia`
@@ -198,7 +206,17 @@ pwsh -File eng/smoke-consumer.ps1 -Configuration Release
 3. CLI-инструмент устанавливается через локальный tool manifest;
 4. `dotnet tool run appautomation doctor --strict` успешно проходит после scripted completion placeholder-значений в generated `TestHost`; untouched результат `dotnet new` по-прежнему должен оставаться non-strict, пока потребитель не заменит заглушки.
 
-## Публикация
+## Trusted Publishing из GitHub
+
+Задание `nuget` в `publish-packages.yml` получает временный ключ nuget.org через GitHub OIDC непосредственно перед отправкой пакетов и символов. У сборки нет права на выпуск OIDC-токена. Для GitHub Packages и вложений релиза используется `GITHUB_TOKEN` репозитория.
+
+1. В GitHub настройте среду `nuget`. Разрешите ветку `master` и релизные теги трёх указанных выше форматов. Пользователь с правом создать подходящий тег может выбрать его коммит.
+2. В [Trusted Publishing на NuGet](https://www.nuget.org/account/trustedpublishing) выберите владельца пакетов `Kibnet`, провайдер GitHub Actions, владельца репозитория `Kibnet`, репозиторий `AppAutomation`, файл workflow `publish-packages.yml` и среду `nuget`. Ограничьте политику шаблоном `AppAutomation.*`. Право публиковать новые ID нужно при добавлении пакета. До переключения workflow проверьте, нет ли пересекающихся политик.
+3. В **Actions → publish-packages → Run workflow** выберите `master`, в поле `publish` укажите `verify`, версию оставьте пустой. В задании `nuget` должен успешно пройти обмен токена, а шаг отправки должен быть пропущен. Такая проверка не создаёт пакеты, релиз или вложения.
+
+При ошибке входа сверьте статус политики, имя профиля в action, ограничения среды, имена репозитория и файла workflow. Успешный вход подтверждает связь между сервисами. Версии пакетов и символы проверьте при следующем выпуске. Старые теги сохраняют исходную версию workflow. После первой успешной публикации проверьте, кто ещё использует старый ключ, прежде чем удалять секрет GitHub или отзывать ключ на nuget.org.
+
+## Локальная публикация
 
 ```powershell
 pwsh -File eng/publish-nuget.ps1 `
@@ -213,11 +231,7 @@ pwsh -File eng/publish-nuget.ps1 `
 
 `publish-packages.yml` поддерживает явный recovery path через `workflow_dispatch`.
 
-Используйте `publish=true` только для уже существующего GitHub release нужной версии:
-
-- workflow повторно выполняет restore/build/test/pack/smoke/publish;
-- затем прикрепляет `.nupkg` и `.snupkg` к уже существующему release;
-- workflow не должен создавать новый release для произвольного ref и обязан падать, если канонический release/tag отсутствует.
+По умолчанию `publish=false` проверяет версию без получения ключа. Указывайте `publish=true` только для реального выпуска. Этот режим отправляет пакеты в nuget.org, находит соответствующий GitHub Release или создаёт его для выбранного коммита, публикует в GitHub Packages и прикрепляет пакеты, символы и архив скилла. Для восстановления действуют те же ограничения на ветки и теги. Workflow принимает только официальный адрес nuget.org. Для корпоративного реестра используйте локальный скрипт с ключом этого реестра.
 
 ## Проверка опубликованного consumer flow
 

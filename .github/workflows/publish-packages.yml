@@ -7,29 +7,67 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Package version
-        required: true
+        description: Package version (leave empty for verify)
+        required: false
         type: string
       publish:
-        description: Publish packages after validation
+        description: 'false = validate, true = publish, verify = test NuGet login only'
         required: true
         default: "false"
         type: choice
         options:
           - "false"
           - "true"
+          - "verify"
       nuget_source:
-        description: NuGet feed URL
+        description: Official nuget.org feed (use the local script for other feeds)
         required: false
         default: https://api.nuget.org/v3/index.json
         type: string
 
+permissions: {}
+
 jobs:
-  pack-and-publish:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.select.outputs.mode }}
+    steps:
+      - name: Validate inputs and select mode
+        id: select
+        shell: pwsh
+        env:
+          EVENT: ${{ github.event_name }}
+          PUBLISH: ${{ inputs.publish }}
+          SOURCE: ${{ inputs.nuget_source }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:SOURCE -and $env:SOURCE -cne 'https://api.nuget.org/v3/index.json') {
+            throw 'Trusted Publishing supports only nuget.org. Use eng/publish-nuget.ps1 locally for another feed.'
+          }
+          $mode = if ($env:EVENT -eq 'release') { 'publish' } else {
+            switch -CaseSensitive ($env:PUBLISH) {
+              'true'   { 'publish' }
+              'false'  { 'validate' }
+              'verify' { 'verify' }
+              default  { throw 'Unsupported publish mode.' }
+            }
+          }
+          if ($env:EVENT -eq 'workflow_dispatch' -and $mode -ne 'verify' -and [string]::IsNullOrWhiteSpace($env:VERSION)) {
+            throw 'A version is required to validate or publish packages.'
+          }
+          "mode=$mode" >> $env:GITHUB_OUTPUT
+
+  pack:
+    needs: plan
+    if: needs.plan.outputs.mode != 'verify'
     runs-on: windows-latest
     permissions:
-      contents: write
-      packages: write
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.full }}
+      packages-id: ${{ steps.packages.outputs.artifact-id }}
+      skill-id: ${{ steps.skill.outputs.artifact-id }}
 
     steps:
       - name: Checkout
@@ -65,7 +103,6 @@ jobs:
 
           "full=$value" >> $env:GITHUB_OUTPUT
           "packages_path=artifacts/packages/$value" >> $env:GITHUB_OUTPUT
-          "release_tag=$($arguments.Tag ?? $value)" >> $env:GITHUB_OUTPUT
 
       - name: Restore
         run: dotnet restore AppAutomation.sln
@@ -74,7 +111,7 @@ jobs:
         run: dotnet build AppAutomation.sln -c Release --no-restore /p:AppAutomationVersion=${{ steps.version.outputs.full }}
 
       - name: Test
-        run: dotnet test --solution AppAutomation.sln -c Release --no-build
+        run: dotnet test --solution AppAutomation.sln -c Release --no-build --max-parallel-test-modules 1
 
       - name: Pack
         shell: pwsh
@@ -89,14 +126,97 @@ jobs:
         run: pwsh -File eng/pack-skill.ps1
 
       - name: Upload package artifacts
+        id: packages
         uses: actions/upload-artifact@v4
         with:
-          name: appautomation-packages-${{ steps.version.outputs.full }}
+          name: appautomation-packages-${{ steps.version.outputs.full }}-${{ github.run_attempt }}
           path: ${{ steps.version.outputs.packages_path }}
           if-no-files-found: error
 
+      - name: Upload skill archive
+        if: needs.plan.outputs.mode == 'publish'
+        id: skill
+        uses: actions/upload-artifact@v4
+        with:
+          name: appautomation-skill-${{ github.run_attempt }}
+          path: artifacts/appautomation-skill.zip
+          if-no-files-found: error
+
+  nuget:
+    needs: [plan, pack]
+    # A login-only run intentionally skips pack. A publish must have successful pack artifacts.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      ((needs.plan.outputs.mode == 'verify' && needs.pack.result == 'skipped') ||
+      (needs.plan.outputs.mode == 'publish' && needs.pack.result == 'success'))
+    runs-on: ubuntu-latest
+    environment: nuget
+    permissions:
+      id-token: write
+    steps:
+      - name: Download packages from this run
+        if: needs.plan.outputs.mode == 'publish'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.pack.outputs.packages-id }}
+          path: packages
+          merge-multiple: true
+
+      - name: Exchange GitHub identity for a temporary NuGet key
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
+        with:
+          user: Kibnet
+
+      - name: Push packages and symbols
+        if: needs.plan.outputs.mode == 'publish'
+        shell: pwsh
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          $feed = 'https://api.nuget.org/v3/index.json'
+          $packages = @(Get-ChildItem -LiteralPath packages -File -Filter '*.nupkg')
+          $symbols = @(Get-ChildItem -LiteralPath packages -File -Filter '*.snupkg')
+          if (!$packages.Count -or !$symbols.Count) { throw 'The package or symbol artifacts are missing.' }
+          foreach ($file in $packages) {
+            dotnet nuget push $file.FullName --source $feed --api-key $env:NUGET_API_KEY --skip-duplicate --no-symbols
+            if ($LASTEXITCODE -ne 0) { throw "NuGet push failed for $($file.Name)." }
+          }
+          foreach ($file in $symbols) {
+            dotnet nuget push $file.FullName --source $feed --api-key $env:NUGET_API_KEY --skip-duplicate
+            if ($LASTEXITCODE -ne 0) { throw "Symbol push failed for $($file.Name)." }
+          }
+
+  github-delivery:
+    needs: [plan, pack, nuget]
+    if: needs.plan.outputs.mode == 'publish'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Download NuGet packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.pack.outputs.packages-id }}
+          path: artifacts/packages/${{ needs.pack.outputs.version }}
+          merge-multiple: true
+
+      - name: Download skill archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.pack.outputs.skill-id }}
+          path: artifacts
+          merge-multiple: true
+
       - name: Resolve GitHub release target
-        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true')
         id: release
         shell: pwsh
         env:
@@ -105,7 +225,7 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           RELEASE_EVENT_TAG: ${{ github.event.release.tag_name }}
-          RESOLVED_VERSION: ${{ steps.version.outputs.full }}
+          RESOLVED_VERSION: ${{ needs.pack.outputs.version }}
         run: |
           if (-not [string]::IsNullOrWhiteSpace($env:RELEASE_EVENT_TAG)) {
             "tag=$($env:RELEASE_EVENT_TAG.Trim())" >> $env:GITHUB_OUTPUT
@@ -167,33 +287,21 @@ jobs:
           $release = $response.Content | ConvertFrom-Json
           "tag=$($release.tag_name)" >> $env:GITHUB_OUTPUT
 
-      - name: Publish packages
-        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true')
-        shell: pwsh
-        env:
-          NUGET_SOURCE: ${{ github.event.inputs.nuget_source || 'https://api.nuget.org/v3/index.json' }}
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
-          NUGET_SYMBOL_SOURCE: https://api.nuget.org/v3/index.json
-          NUGET_SYMBOL_API_KEY: ${{ secrets.NUGET_API_KEY }}
-        run: pwsh -File eng/publish-nuget.ps1 -Version '${{ steps.version.outputs.full }}'
-
       - name: Publish packages to GitHub Packages
-        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true')
         shell: pwsh
         env:
           NUGET_SOURCE: https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json
           NUGET_API_KEY: ${{ secrets.GITHUB_TOKEN }}
           NUGET_SYMBOL_SOURCE: ''
-        run: pwsh -File eng/publish-nuget.ps1 -Version '${{ steps.version.outputs.full }}'
+        run: pwsh -File eng/publish-nuget.ps1 -Version '${{ needs.pack.outputs.version }}'
 
       - name: Attach NuGet packages to GitHub release
-        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
-          PACKAGES_PATH: ${{ steps.version.outputs.packages_path }}
+          PACKAGES_PATH: artifacts/packages/${{ needs.pack.outputs.version }}
         run: |
           $packageFiles = Get-ChildItem -Path $env:PACKAGES_PATH -File |
             Where-Object { $_.Extension -in '.nupkg', '.snupkg' } |
@@ -212,7 +320,6 @@ jobs:
           }
 
       - name: Attach Codex skill to GitHub release
-        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
