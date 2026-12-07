@@ -95,6 +95,8 @@ pwsh -File eng/publish-nuget.ps1 `
 
 The default `publish=false` validates a version without obtaining a key. Use `publish=true` only when you intend to publish that version. It uploads packages to nuget.org, finds the corresponding GitHub release (or creates it at the selected commit), pushes to GitHub Packages and attaches packages, symbols and the skill archive. Recovery is restricted to the same trusted refs as release publishing. The workflow accepts only the official nuget.org feed. For corporate feeds, use the local script with the feed's own credential.
 
+If NuGet succeeds but GitHub delivery fails, the version is already public on nuget.org. Correct the GitHub error and re-run only the failed jobs on that same workflow run so they reuse the successful build artifacts. Do not increment the version to repair missing GitHub assets.
+
 ## Published Consumer Verification
 
 Run this explicitly when you need to validate feed propagation or troubleshoot a release:
@@ -232,6 +234,8 @@ pwsh -File eng/publish-nuget.ps1 `
 `publish-packages.yml` поддерживает явный recovery path через `workflow_dispatch`.
 
 По умолчанию `publish=false` проверяет версию без получения ключа. Указывайте `publish=true` только для реального выпуска. Этот режим отправляет пакеты в nuget.org, находит соответствующий GitHub Release или создаёт его для выбранного коммита, публикует в GitHub Packages и прикрепляет пакеты, символы и архив скилла. Для восстановления действуют те же ограничения на ветки и теги. Workflow принимает только официальный адрес nuget.org. Для корпоративного реестра используйте локальный скрипт с ключом этого реестра.
+
+Если отправка в NuGet прошла, а шаг доставки в GitHub упал, версия уже опубликована на nuget.org. Исправьте ошибку GitHub и повторите только упавшие задания того же запуска, чтобы использовать артефакты успешной сборки. Для восстановления вложений менять версию не требуется.
 
 ## Проверка опубликованного consumer flow
 

@@ -154,6 +154,14 @@ jobs:
     permissions:
       id-token: write
     steps:
+      - name: Require the package artifact ID
+        if: needs.plan.outputs.mode == 'publish'
+        shell: pwsh
+        env:
+          PACKAGES_ID: ${{ needs.pack.outputs.packages-id }}
+        run: |
+          if ($env:PACKAGES_ID -notmatch '^[1-9][0-9]*$') { throw 'Missing or invalid package artifact ID.' }
+
       - name: Download packages from this run
         if: needs.plan.outputs.mode == 'publish'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -201,6 +209,16 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+
+      - name: Require both release artifact IDs
+        shell: pwsh
+        env:
+          PACKAGES_ID: ${{ needs.pack.outputs.packages-id }}
+          SKILL_ID: ${{ needs.pack.outputs.skill-id }}
+        run: |
+          if ($env:PACKAGES_ID -notmatch '^[1-9][0-9]*$' -or $env:SKILL_ID -notmatch '^[1-9][0-9]*$') {
+            throw 'Missing or invalid release artifact ID.'
+          }
 
       - name: Download NuGet packages
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4

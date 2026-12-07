@@ -129,8 +129,10 @@ public sealed class ReleaseWorkflowTests
             await Assert.That(nuget).Contains("needs.plan.outputs.mode == 'publish' && needs.pack.result == 'success'");
             await Assert.That(nuget).Contains("name: Push packages and symbols\n        if: needs.plan.outputs.mode == 'publish'");
             await Assert.That(nuget).Contains("artifact-ids: ${{ needs.pack.outputs.packages-id }}");
+            await Assert.That(nuget[..nuget.IndexOf("uses: actions/download-artifact", StringComparison.Ordinal)]).Contains("$env:PACKAGES_ID -notmatch '^[1-9][0-9]*$'");
             await Assert.That(delivery).Contains("if: needs.plan.outputs.mode == 'publish'");
             await Assert.That(delivery).Contains("artifact-ids: ${{ needs.pack.outputs.skill-id }}");
+            await Assert.That(delivery[..delivery.IndexOf("uses: actions/download-artifact", StringComparison.Ordinal)]).Contains("$env:SKILL_ID -notmatch '^[1-9][0-9]*$'");
         }
     }
 
