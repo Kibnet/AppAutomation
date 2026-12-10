@@ -491,7 +491,8 @@ internal sealed partial class RecorderStepFactory
     public GridComboSelectionContextResolution ResolveGridComboSelectionContext(Control source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        return _gridCapture.TryResolveGridComboSelectionContext(source);
+        return _gridCapture.TryResolveGridComboSelectionContext(
+            source, allowUnscopedTextPopupLookup: source is not TextBox input || !MatchesSearchPickerTextPart(input));
     }
 
     public bool IsGridCellContextPart(Control source, GridComboSelectionContext context) =>
@@ -1917,10 +1918,14 @@ internal sealed partial class RecorderStepFactory
 
     private bool IsCatalogGridSelectionPair(TextBox input, Control results)
     {
+        if (!_gridCapture.IsCatalogGridEditor(input, GridCellEditorKind.SearchPicker))
+        {
+            return false;
+        }
+
         var resolution = _gridCapture.TryResolveGridComboSelectionContext(input);
         return resolution.Context is { } context
-            && IsGridCellContextPart(results, context)
-            && _gridCapture.IsCatalogGridEditor(input, GridCellEditorKind.SearchPicker);
+            && IsGridCellContextPart(results, context);
     }
 
     public GridCellEditCaptureResult TryCreateGridCellEditStep(
