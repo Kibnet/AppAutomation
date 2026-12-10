@@ -3,6 +3,7 @@ using AppAutomation.Abstractions;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using static AppAutomation.Recorder.Avalonia.RecorderCaptureControlReader;
 using static AppAutomation.Recorder.Avalonia.RecorderSemanticValueModel;
 
@@ -95,9 +96,10 @@ internal sealed partial class RecorderGridCaptureResolver
         return false;
     }
 
-    internal GridComboSelectionContextResolution TryResolveGridComboSelectionContext(Control source)
+    internal GridComboSelectionContextResolution TryResolveGridComboSelectionContext(
+        Control source, bool allowUnscopedTextPopupLookup = true)
     {
-        var matchingGrids = FindRelatedGridHints(source).Take(2).ToArray();
+        var matchingGrids = FindRelatedGridHints(source, allowUnscopedTextPopupLookup).Take(2).ToArray();
         if (matchingGrids.Length == 0)
         {
             return new GridComboSelectionContextResolution(false, null, null);
@@ -202,7 +204,8 @@ internal sealed partial class RecorderGridCaptureResolver
             null);
     }
 
-    internal IEnumerable<(RecorderGridHint Hint, Control GridSource)> FindRelatedGridHints(Control source)
+    private IEnumerable<(RecorderGridHint Hint, Control GridSource)> FindRelatedGridHints(
+        Control source, bool allowUnscopedTextPopupLookup)
     {
         var matchedHints = new HashSet<RecorderGridHint>(ReferenceEqualityComparer.Instance);
         var relatedControls = EnumerateRelatedControls(source).ToArray();
@@ -236,6 +239,16 @@ internal sealed partial class RecorderGridCaptureResolver
             && FindGridDefinition(nativeHint) is not null)
         {
             yield return (nativeHint, nativeGrid);
+            yield break;
+        }
+
+        // Text input without a grid ancestor only needs the window lookup for a detached editor.
+        if (source is TextBox
+            && (!allowUnscopedTextPopupLookup || !relatedControls.Any(static control => control is Popup or PopupRoot))
+            && !_options.GridAutomation.Any(grid => grid.Columns.Any(column =>
+                column.EditorParts?.Input is { Scope: GridRelativeLocatorScope.DetachedPopup } input
+                && relatedControls.Any(control => HasExactLocator(control, input.LocatorKind, input.LocatorValue)))))
+        {
             yield break;
         }
 
