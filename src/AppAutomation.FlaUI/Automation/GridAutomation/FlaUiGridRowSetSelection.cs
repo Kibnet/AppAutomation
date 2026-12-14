@@ -380,7 +380,12 @@ public sealed partial class FlaUiControlResolver
             IReadOnlyDictionary<string, int> view, GridRowSetIdentity identity, UiOperationTimeoutBudget budget,
             RowSetProjection[]? firstProjection)
         {
-            var scroll = FindGridScrollState();
+            var scroll = FindGridScrollState(includeNavigationControls: false);
+            // These scroll requests use only native patterns. A row-published key is enough
+            // to observe viewport changes without resolving the columns and cells again.
+            var rowSignatureProperties = identity.RuntimeColumns.All(static column => column.RowIdentityAutomationProperty.HasValue)
+                ? identity.RuntimeColumns.Select(static column => column.RowIdentityAutomationProperty!.Value).Distinct().ToArray()
+                : null;
             var range = scroll.RangeValuePattern;
             var minimum = scroll.ScrollPattern is not null ? 0 : range?.Minimum.Value ?? 0;
             var maximum = scroll.ScrollPattern is not null ? 100 : range?.Maximum.Value ?? 0;
@@ -412,8 +417,9 @@ public sealed partial class FlaUiControlResolver
                 previousRequest = requested;
                 var next = scroll.ScrollPattern is not null ? new GridScrollPosition(requested, null)
                     : new GridScrollPosition(null, requested);
-                _ = TryRestoreGridScrollPosition(scroll, next, stopwatch, timeoutMs, allowUserInput: false);
-                scroll = FindGridScrollState();
+                _ = TryRestoreGridScrollPosition(scroll, next, stopwatch, timeoutMs, allowUserInput: false,
+                    rowSignatureProperties: rowSignatureProperties);
+                scroll = FindGridScrollState(includeNavigationControls: false);
             }
             throw new InvalidOperationException($"Grid '{AutomationId}' could not reveal the requested row in its current view.");
         }
