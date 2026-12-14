@@ -32,3 +32,5 @@ GetForegroundWindow
 GetWindow
 IsWindowVisible
 IsIconic
+EnumWindows
+DwmGetWindowAttribute

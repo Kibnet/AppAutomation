@@ -13,7 +13,7 @@ internal sealed class FlaUiFailureCapture : IDesktopFailureCapture
     {
         if (!window.Properties.NativeWindowHandle.TryGetValue(out var handle) || handle == 0)
             throw new InvalidOperationException("The FlaUI session did not expose a native capture window.");
-        _recording = WindowMediaRecording.Start(handle, processId, temporaryVideoPath);
+        _recording = WindowMediaRecording.Start(handle, processId, temporaryVideoPath, includeOwnedPopupsInVideo: true);
         // Arm the source before returning to the test, not waiting for a rendered frame.
         // A blocked capture driver must not consume the existing UI operation budget.
         _missedStart = !_recording.Started.Wait(TimeSpan.FromSeconds(2));

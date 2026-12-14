@@ -1,8 +1,5 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
-using Windows.Win32;
-using Windows.Win32.Foundation;
-using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace AppAutomation.Windows.Media;
 
@@ -20,12 +17,15 @@ internal sealed class WindowMediaRecording : IAsyncDisposable
     private readonly Task<WindowMediaResult> _worker;
     private readonly Lazy<Task<WindowMediaResult>> _finish;
     private readonly string? _videoPath;
+    private readonly bool _includeOwnedPopupsInVideo;
     private bool _ownsVideo;
     private long _stopRequestedAt;
 
-    private WindowMediaRecording(nint handle, int processId, string? videoPath, nint excludedWindow, nint ownedScreenshotWindow)
+    private WindowMediaRecording(nint handle, int processId, string? videoPath, nint excludedWindow,
+        nint ownedScreenshotWindow, bool includeOwnedPopupsInVideo)
     {
         _videoPath = videoPath;
+        _includeOwnedPopupsInVideo = includeOwnedPopupsInVideo;
         _worker = Task.Factory.StartNew(() => Capture(handle, processId, excludedWindow, ownedScreenshotWindow), CancellationToken.None,
             TaskCreationOptions.LongRunning, TaskScheduler.Default);
         _finish = new Lazy<Task<WindowMediaResult>>(FinishCoreAsync);
@@ -36,7 +36,7 @@ internal sealed class WindowMediaRecording : IAsyncDisposable
 
     /// <summary>Starts asynchronously. A null MP4 path keeps a single current frame without encoding video.</summary>
     public static WindowMediaRecording Start(nint window, int processId, string? videoPath = null, nint excludedWindow = 0,
-        nint ownedScreenshotWindow = 0)
+        nint ownedScreenshotWindow = 0, bool includeOwnedPopupsInVideo = false)
     {
         if (!IsSupported)
             throw new PlatformNotSupportedException("Window capture requires an interactive Windows 10 1903 or later session.");
@@ -46,7 +46,8 @@ internal sealed class WindowMediaRecording : IAsyncDisposable
             throw new ArgumentException("An explicit owned window can only be used for screenshots.");
         if (Volatile.Read(ref s_stalledWorkers) != 0)
             throw new InvalidOperationException("A previous window capture did not stop in time.");
-        return new WindowMediaRecording(window, processId, videoPath, excludedWindow, ownedScreenshotWindow);
+        return new WindowMediaRecording(window, processId, videoPath, excludedWindow, ownedScreenshotWindow,
+            includeOwnedPopupsInVideo && videoPath is not null);
     }
 
     /// <summary>True when the capture source is armed, not when the first frame is rendered.</summary>
@@ -139,7 +140,7 @@ internal sealed class WindowMediaRecording : IAsyncDisposable
     private WindowMediaResult CaptureOnWindows(nint handle, uint processId, nint excludedWindow, nint ownedScreenshotWindow)
     {
         using var apartment = new WindowsCaptureApartment();
-        var root = new WindowIdentity(handle, processId);
+        var root = new WindowCaptureScope(handle, processId);
         var target = ownedScreenshotWindow == 0 ? handle : root.RequireOwnedWindow(ownedScreenshotWindow, excludedWindow);
         var frameRevision = 0;
         WindowFrame? frame = null;
@@ -155,6 +156,7 @@ internal sealed class WindowMediaRecording : IAsyncDisposable
             try
             {
                 using var capture = new NativeGraphicsCapture(target);
+                using var popups = _includeOwnedPopupsInVideo ? new OwnedPopupVideoCapture(root, capture, excludedWindow) : null;
                 _started.TrySetResult(true);
                 while (true)
                 {
@@ -192,26 +194,32 @@ internal sealed class WindowMediaRecording : IAsyncDisposable
                     var isFinalSample = stoppingBeforeRead && currentFrame is not null && (isFreshAtStop || updated is null);
 
                     if (currentFrame is not null && _videoPath is not null && failure is null
-                        && (stoppingBeforeRead ? isFinalSample : updated is not null))
+                        && (!stoppingBeforeRead || isFinalSample))
                     {
-                        try
+                        var popupChanged = false;
+                        var videoFrame = popups is null
+                            ? currentFrame : popups.ReadFrame(target, currentFrame, out popupChanged);
+                        if (isFinalSample || updated is not null || popupChanged)
                         {
-                            if (writer is null)
+                            try
                             {
-                                writer = new MediaFoundationMp4Writer(_videoPath);
-                                _ownsVideo = true;
-                                elapsed.Restart();
+                                if (writer is null)
+                                {
+                                    writer = new MediaFoundationMp4Writer(_videoPath);
+                                    _ownsVideo = true;
+                                    elapsed.Restart();
+                                }
+                                var time = lastSample < 0 ? 0 : Math.Max(elapsed.Elapsed.Ticks, lastSample + 1);
+                                writer.WriteFrame(videoFrame, time, frameDuration);
+                                lastSample = time;
                             }
-                            var time = lastSample < 0 ? 0 : Math.Max(elapsed.Elapsed.Ticks, lastSample + 1);
-                            writer.WriteFrame(currentFrame, time, frameDuration);
-                            lastSample = time;
-                        }
-                        catch (Exception exception)
-                        {
-                            failure = $"MP4 encoding failed: {exception.Message}";
-                            writer?.Dispose();
-                            writer = null;
-                            RemoveIncompleteVideo();
+                            catch (Exception exception)
+                            {
+                                failure = $"MP4 encoding failed: {exception.Message}";
+                                writer?.Dispose();
+                                writer = null;
+                                RemoveIncompleteVideo();
+                            }
                         }
                     }
 
@@ -266,55 +274,6 @@ internal sealed class WindowMediaRecording : IAsyncDisposable
         try { File.Delete(_videoPath); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-    }
-
-    [SupportedOSPlatform("windows5.0")]
-    private readonly unsafe struct WindowIdentity
-    {
-        private readonly HWND _root;
-        private readonly uint _processId;
-        private readonly uint _threadId;
-
-        public WindowIdentity(nint handle, uint processId)
-        {
-            _root = new HWND((void*)handle);
-            _processId = processId;
-            _threadId = PInvoke.GetWindowThreadProcessId(_root, out var actualProcess);
-            if (_threadId == 0 || actualProcess != processId)
-                throw new InvalidOperationException("The window no longer belongs to the capture session.");
-        }
-
-        public bool IsAlive =>
-            PInvoke.GetWindowThreadProcessId(_root, out var owner) == _threadId && owner == _processId;
-
-        public nint GetActiveTarget(nint excluded)
-        {
-            var foreground = (nint)PInvoke.GetForegroundWindow().Value;
-            return IsCapturableOwnedWindow(foreground, excluded) ? foreground : (nint)_root.Value;
-        }
-
-        public nint RequireOwnedWindow(nint window, nint excluded) => IsCapturableOwnedWindow(window, excluded)
-            ? window : throw new InvalidOperationException("The selected owned window is no longer available for capture.");
-
-        private bool IsCapturableOwnedWindow(nint window, nint excluded)
-        {
-            var candidate = new HWND((void*)window);
-            if (candidate == _root || window == excluded
-                || !PInvoke.IsWindowVisible(candidate) || PInvoke.IsIconic(candidate)
-                || PInvoke.GetWindowThreadProcessId(candidate, out var owner) == 0 || owner != _processId)
-                return false;
-
-            var parent = candidate;
-            for (var depth = 0; depth < 16; depth++)
-            {
-                parent = PInvoke.GetWindow(parent, GET_WINDOW_CMD.GW_OWNER);
-                if (parent == HWND.Null || (nint)parent.Value == excluded)
-                    break;
-                if (parent == _root)
-                    return true;
-            }
-            return false;
-        }
     }
 }
 

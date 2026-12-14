@@ -6,6 +6,8 @@ namespace AppAutomation.Windows.Media;
 
 internal sealed class WindowFrame(int width, int height)
 {
+    internal const int MaximumPixels = 16_777_216;
+
     public int Width { get; } = width;
     public int Height { get; } = height;
     public byte[] Pixels { get; } = new byte[checked(width * height * 4)];
