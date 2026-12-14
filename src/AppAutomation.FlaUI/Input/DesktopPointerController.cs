@@ -112,7 +112,8 @@ internal sealed class DesktopPointerController(IPointerBackend backend, IDesktop
     /// <remarks>Acquisition, preparation and target resolution run synchronously on the calling thread.
     /// Only primitive pointer actions and bounded waits continue asynchronously.</remarks>
     internal async Task RunAsync(string kind, TimeSpan timeout, Func<PointerOperation, Task> action,
-        CancellationToken cancellationToken = default, PointerSession? session = null, PointerPhaseTrace? profile = null)
+        CancellationToken cancellationToken = default, PointerSession? session = null, PointerPhaseTrace? profile = null,
+        bool shareCursorAroundClick = false)
     {
         RejectNestedOperation();
         if (timeout <= TimeSpan.Zero || timeout.TotalMilliseconds > uint.MaxValue - 1)
@@ -121,7 +122,7 @@ internal sealed class DesktopPointerController(IPointerBackend backend, IDesktop
         var id = Guid.NewGuid();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session?.Token ?? default);
         deadline.CancelAfter(timeout);
-        var operation = new PointerOperation(backend, id, kind, deadline.Token, timeout);
+        var operation = new PointerOperation(backend, id, kind, deadline.Token, timeout, shareCursorAroundClick);
         IDisposable? ownership = null;
         Exception? primary = null;
         var registered = false;
@@ -145,7 +146,7 @@ internal sealed class DesktopPointerController(IPointerBackend backend, IDesktop
             }
             backend.EnsureDesktopAvailable();
             operation.WaitForNeutralInput();
-            operation.SavePosition();
+            if (!shareCursorAroundClick) operation.SavePosition();
             profile?.Mark("pointer-desktop-ready", $"remaining={operation.Remaining.TotalMilliseconds:0}ms");
             await action(operation).ConfigureAwait(false);
             profile?.Mark("pointer-action-returned", $"remaining={operation.Remaining.TotalMilliseconds:0}ms");
@@ -233,13 +234,15 @@ internal sealed class DesktopPointerController(IPointerBackend backend, IDesktop
                 : string.Empty);
     }
 
-    internal sealed class PointerOperation(IPointerBackend backend, Guid id, string kind, CancellationToken token, TimeSpan timeout)
+    internal sealed class PointerOperation(IPointerBackend backend, Guid id, string kind, CancellationToken token,
+        TimeSpan timeout, bool shareCursorAroundClick)
     {
         private readonly Stopwatch _elapsed = Stopwatch.StartNew();
         private readonly List<PointerTraceEntry> _entries = [];
         private readonly HashSet<PointerButton> _potentiallyDown = [];
         private Point? _saved;
         private Point _expected;
+        private bool _guardPosition;
         private PointerButtons _expectedButtons;
         private long? _lastButtonTimestamp;
         private long _lastDownTimestamp;
@@ -282,25 +285,36 @@ internal sealed class DesktopPointerController(IPointerBackend backend, IDesktop
             var state = backend.ReadState();
             if (state.Buttons != PointerButtons.None || state.Modifiers != 0)
                 throw new PointerInterferenceException("Input changed before saving the cursor position.");
-            _saved = _expected = state.Position;
-            Log("saved", state.Position);
+            // An auxiliary click can precede the original click in the same lease.
+            // Keep the original restore point unless the user took over in between.
+            if (_saved is null || state.Position != _expected)
+            {
+                _saved = state.Position;
+                Log("saved", state.Position);
+            }
+            _expected = state.Position;
+            _guardPosition = true;
         }
 
-        internal void Check()
+        internal void Check() => ReadCheckedState(_guardPosition);
+
+        private PointerState ReadCheckedState(bool guardPosition)
         {
             token.ThrowIfCancellationRequested();
             if (Remaining <= TimeSpan.Zero)
                 throw new TimeoutException("The pointer operation exhausted its original deadline before input.");
             backend.EnsureDesktopAvailable();
             var state = backend.ReadState();
-            if (state.Position != _expected || state.Buttons != _expectedButtons || state.Modifiers != 0)
-                throw new PointerInterferenceException($"Unexpected pointer input: expected {_expected}, {_expectedButtons}; actual {state.Position}, {state.Buttons}, guardedKeys={state.Modifiers} (modifiers or Escape).");
+            if ((guardPosition && state.Position != _expected) || state.Buttons != _expectedButtons || state.Modifiers != 0)
+                throw new PointerInterferenceException($"Unexpected pointer input: expected {(guardPosition ? _expected.ToString() : "unowned cursor")}, {_expectedButtons}; actual {state.Position}, {state.Buttons}, guardedKeys={state.Modifiers} (modifiers or Escape).");
+            return state;
         }
 
-        internal void Move(Point point, bool deliverMotion = false)
+        private void Move(Point point, bool deliverMotion = false, bool verifyShiftBeforePress = false)
         {
             Check();
             if (!backend.IsOnMonitor(point)) throw new InvalidOperationException($"Pointer target {point} is outside every physical monitor.");
+            if (!_guardPosition) SavePosition();
             Log("move-requested", point);
             if (point == _expected) return;
             var before = _expected;
@@ -315,7 +329,7 @@ internal sealed class DesktopPointerController(IPointerBackend backend, IDesktop
                 else backend.SetPosition(point);
                 actual = backend.ReadState();
             }
-            if (actual.Position != point || actual.Buttons != _expectedButtons || actual.Modifiers != 0)
+            if ((!verifyShiftBeforePress && actual.Position != point) || actual.Buttons != _expectedButtons || actual.Modifiers != 0)
                 throw new PointerInterferenceException($"Pointer move did not match the request {point}; actual {actual.Position}, {actual.Buttons}.");
             _expected = point;
             Log("moved", actual.Position, deliverMotion ? "input-motion" : null);
@@ -336,40 +350,72 @@ internal sealed class DesktopPointerController(IPointerBackend backend, IDesktop
             Log("down", _expected, button.ToString());
         }
 
-        internal void Up(PointerButton button)
+        internal void Up(PointerButton button, bool releasePosition = false)
         {
             Check();
             backend.Up(button);
             _expectedButtons &= ~WindowsPointerBackend.Mask(button);
+            if (releasePosition) _guardPosition = false;
             Check();
             _potentiallyDown.Remove(button);
             _lastButtonTimestamp = Stopwatch.GetTimestamp();
             Log("up", _expected, button.ToString());
         }
 
-        internal Task ClickAsync(Point point, PointerClickOptions options, Action? validateOwner = null, bool auxiliary = false)
+        internal Task ClickAsync(Point point, PointerClickOptions options, Action<Point>? validateTarget = null,
+            bool auxiliary = false, bool allowShiftWithinTarget = false)
         {
             WaitForGestureSeparation(point);
             var pressDuration = backend.ClickPressDuration;
             if (pressDuration > Remaining / options.ClickCount)
                 throw new TimeoutException("The click's button-down phases do not fit within the remaining operation deadline.");
-            Move(point);
+            var canValidateShift = allowShiftWithinTarget && validateTarget is not null;
+            Move(point, verifyShiftBeforePress: canValidateShift);
             long? firstDown = null;
             for (var index = 0; index < options.ClickCount; index++)
             {
                 // Keep both presses on the same continuation. A delayed reschedule can consume
                 // the native double-click interval before the second exact-target check runs.
-                validateOwner?.Invoke();
+                if (index == 0 && canValidateShift)
+                    ValidateFirstPress(point, validateTarget!);
+                else
+                    validateTarget?.Invoke(_expected);
                 if (pressDuration > Remaining)
                     throw new TimeoutException("The click's button-down phase does not fit within the remaining operation deadline.");
-                _lastGesturePoint = point;
+                _lastGesturePoint = _expected;
                 Down(options.Button, firstDown, original: !auxiliary);
                 firstDown ??= _lastDownTimestamp;
                 HoldClickPress(pressDuration);
-                Up(options.Button);
+                Up(options.Button, releasePosition: shareCursorAroundClick && index + 1 == options.ClickCount);
                 _lastButtonTimestamp = Stopwatch.GetTimestamp();
             }
             return Task.CompletedTask;
+        }
+
+        private void ValidateFirstPress(Point requested, Action<Point> validateTarget)
+        {
+            var candidate = ReadCheckedState(guardPosition: false).Position;
+            // If hit-testing itself overlapped a move, allow one fresh check, never another
+            // reposition or an unverified press. Down still requires exact position read-back.
+            for (var attempt = 0; ; attempt++)
+            {
+                if (candidate != requested && _lastButtonTimestamp is { } previous
+                    && IsNearLastGesture(candidate) && Stopwatch.GetElapsedTime(previous) < backend.DoubleClickTime)
+                    throw new PointerInterferenceException("The shifted cursor would join a previous click gesture.");
+
+                try { validateTarget(candidate); }
+                catch (PointerOcclusionException) when (candidate != requested)
+                {
+                    // A different hit caused by cursor movement is not a notification to dismiss.
+                    throw new PointerInterferenceException($"The cursor moved from {requested} to {candidate}, outside the verified click target.");
+                }
+
+                _expected = candidate;
+                if (attempt != 0) return;
+                var observed = ReadCheckedState(guardPosition: false).Position;
+                if (observed == candidate) return;
+                candidate = observed;
+            }
         }
 
         internal void RunBeforeOriginalPress(Action attempt, Func<PointerOcclusionException, bool> recover)
@@ -397,10 +443,7 @@ internal sealed class DesktopPointerController(IPointerBackend backend, IDesktop
         internal bool WaitForGestureSeparation(Point? point = null)
         {
             Check();
-            if (_lastGesturePoint is not { } previous || _lastButtonTimestamp is not { } timestamp) return false;
-            var size = backend.DoubleClickSize;
-            if (point is { } next && (Math.Abs((long)next.X - previous.X) > size.Width
-                || Math.Abs((long)next.Y - previous.Y) > size.Height)) return false;
+            if (_lastButtonTimestamp is not { } timestamp || !IsNearLastGesture(point)) return false;
             var waited = false;
             while (true)
             {
@@ -417,12 +460,20 @@ internal sealed class DesktopPointerController(IPointerBackend backend, IDesktop
             }
         }
 
+        private bool IsNearLastGesture(Point? point)
+        {
+            if (_lastGesturePoint is not { } previous) return false;
+            if (point is not { } next) return true;
+            var size = backend.DoubleClickSize;
+            return Math.Abs((long)next.X - previous.X) <= size.Width && Math.Abs((long)next.Y - previous.Y) <= size.Height;
+        }
+
         internal void ClickForSelection(Point point, PointerModifier modifier, Action validateTarget)
         {
             Check();
             if (modifier == PointerModifier.None)
             {
-                ClickAsync(point, new PointerClickOptions(), validateTarget).GetAwaiter().GetResult();
+                ClickAsync(point, new PointerClickOptions(), _ => validateTarget()).GetAwaiter().GetResult();
                 return;
             }
 
@@ -575,7 +626,11 @@ internal sealed class DesktopPointerController(IPointerBackend backend, IDesktop
                 {
                     backend.EnsureDesktopAvailable();
                     var state = backend.ReadState();
-                    if (state.Buttons == PointerButtons.None && _potentiallyDown.Count == 0) break;
+                    if (state.Buttons == PointerButtons.None && _potentiallyDown.Count == 0)
+                    {
+                        if (ShouldLeaveCursor(state.Position)) return errors;
+                        break;
+                    }
                     if (budget.Elapsed >= TimeSpan.FromSeconds(1))
                         throw new PointerCleanupException("Cursor restoration skipped because AllUp could not be confirmed within the cleanup budget.");
                     await Task.Delay(10).ConfigureAwait(false);
@@ -584,14 +639,24 @@ internal sealed class DesktopPointerController(IPointerBackend backend, IDesktop
                 Log("restore-requested", _saved);
                 var stateBeforeRestore = backend.ReadState();
                 if (stateBeforeRestore.Buttons != PointerButtons.None) throw new PointerCleanupException("A button became pressed immediately before cursor restoration.");
+                if (ShouldLeaveCursor(stateBeforeRestore.Position)) return errors;
                 backend.SetPosition(_saved.Value);
                 var restored = backend.ReadState();
-                Log("restored", restored.Position, restored.Buttons.ToString());
-                if (restored.Position != _saved.Value || restored.Buttons != PointerButtons.None)
+                var positionConfirmed = restored.Position == _saved.Value;
+                if (restored.Buttons != PointerButtons.None || !positionConfirmed && !shareCursorAroundClick)
                     throw new PointerCleanupException($"Cursor restoration could not be confirmed at {_saved.Value}; actual {restored.Position}, {restored.Buttons}.");
+                // A successful setter with all buttons up is safe even if the user moved before read-back.
+                Log(positionConfirmed ? "restored" : "restore-unconfirmed", restored.Position, restored.Buttons.ToString());
             }
             catch (Exception error) { errors.Add(error); Log("restore-failed", detail: ErrorCode(error)); }
             return errors;
+        }
+
+        private bool ShouldLeaveCursor(Point current)
+        {
+            if (!shareCursorAroundClick || current == _expected) return false;
+            Log("restore-skipped", current, "cursor moved");
+            return true;
         }
     }
 

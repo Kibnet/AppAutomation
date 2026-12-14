@@ -39,39 +39,55 @@ internal sealed class PointerTargetRecheckException(string message, PointerTarge
 internal readonly record struct DesktopPointerTarget(Point Point, int ProcessId, IntPtr Window, string Locator, int[] RuntimeId,
     bool RequireEnabled, bool RejectInteractiveDescendantHit = false)
 {
+    internal int[]? InitialHitRuntimeId { get; init; }
+
     internal void ValidateOwner() => ValidateOwner(Point);
-    internal void ValidateOwner(Point point)
+    internal void ValidateOwner(Point point) => ValidateOwner(point, requireSameWindow: false);
+
+    private void ValidateOwner(Point point, bool requireSameWindow)
     {
+        var hitWindow = WindowsPointerBackend.WindowAt(point);
         if (!WindowsPointerBackend.ForegroundBelongsTo(ProcessId)
-            || WindowsPointerBackend.WindowProcess(WindowsPointerBackend.WindowAt(point)) != ProcessId)
+            || WindowsPointerBackend.WindowProcess(hitWindow) != ProcessId
+            || (requireSameWindow && WindowsPointerBackend.RootWindow(hitWindow) != WindowsPointerBackend.RootWindow(Window)))
             throw new PointerInterferenceException("The pointer target is covered by another application or no longer owns the foreground window.");
     }
 
-    internal void ValidateExact() => ValidateExact(null);
+    internal void ValidateExact() => ValidateExact(Point, null);
 
-    internal void ValidateExact(FlaUiPointerPreparation? preparation)
+    internal void ValidateExact(Point point, FlaUiPointerPreparation? preparation)
     {
-        ValidateOwner();
+        var shifted = point != Point;
+        ValidateOwner(point, requireSameWindow: shifted);
         using var dpi = WindowsPointerBackend.PhysicalDpiScope.Enter();
         // Async continuations carry only physical coordinates, process/window IDs and runtime IDs.
         // Every late UIA hit test gets a local COM lifetime on the thread that performs it.
         using var automation = new UIA3Automation();
         var runtimeId = RuntimeId;
-        var actualHit = automation.FromPoint(Point);
+        var actualHit = automation.FromPoint(point);
         bool Matches(AutomationElement candidate)
         {
             var candidateId = candidate.FrameworkAutomationElement.RuntimeId.ValueOrDefault;
             return candidateId != null && runtimeId.AsSpan().SequenceEqual(candidateId);
         }
         var hit = DesktopPointerTargetResolver.FindHitTarget(actualHit, Matches, false);
-        if (hit is not null && preparation?.IsRegisteredBlocker(hit, Point) == true)
-            throw new PointerOcclusionException(Point, RuntimeId, late: true);
+        if (hit is not null && preparation?.IsRegisteredBlocker(hit, point) == true)
+            throw new PointerOcclusionException(point, RuntimeId, late: true);
         if (RejectInteractiveDescendantHit)
             hit = DesktopPointerTargetResolver.FindHitTarget(actualHit, Matches, true);
         if (hit is null)
-            throw new PointerOcclusionException(Point, RuntimeId, late: true);
-        if (hit.IsOffscreen || !hit.BoundingRectangle.Contains(Point) || RequireEnabled && !hit.IsEnabled)
+            throw new PointerOcclusionException(point, RuntimeId, late: true);
+        if (hit.IsOffscreen || !hit.BoundingRectangle.Contains(point) || RequireEnabled && !hit.IsEnabled)
             throw new PointerInterferenceException("The target moved or became hidden before input was sent.");
+        if (shifted)
+            ValidateShiftedHit(actualHit?.FrameworkAutomationElement.RuntimeId.ValueOrDefault);
+    }
+
+    internal void ValidateShiftedHit(int[]? actualHitRuntimeId)
+    {
+        // The target may be a container; its runtime ID alone cannot distinguish the commands inside it.
+        if (InitialHitRuntimeId is not { Length: > 0 } initialHitId || !initialHitId.AsSpan().SequenceEqual(actualHitRuntimeId))
+            throw new PointerInterferenceException("The shifted cursor no longer hits the same UI Automation element as the requested point.");
     }
 }
 
@@ -81,7 +97,7 @@ internal static class DesktopPointerTargetResolver
         Action<AutomationElement>? prepare = null, Func<AutomationElement, Point>? pointFactory = null,
         int? expectedProcessId = null, bool allowPreparation = true, bool activateWindow = true,
         PointerPhaseTrace? profile = null, bool rejectInteractiveDescendantHit = false, Action? check = null,
-        bool checkBeforePreparation = false, FlaUiPointerPreparation? preparation = null)
+        bool checkBeforePreparation = false, FlaUiPointerPreparation? preparation = null, bool capturePointHit = false)
     {
         check?.Invoke();
         profile?.Mark("resolve-first");
@@ -181,9 +197,16 @@ internal static class DesktopPointerTargetResolver
         target.ValidateOwner();
         if (preparation?.IsRegisteredBlocker(element, point) == true)
             throw new PointerOcclusionException(point, runtimeId.ToArray());
-        if (FindHitTarget(element.Automation.FromPoint(point), element.Equals, rejectInteractiveDescendantHit) is not null)
-            return target;
-        throw new PointerOcclusionException(point, runtimeId.ToArray());
+        var actualHit = element.Automation.FromPoint(point);
+        var targetHit = FindHitTarget(actualHit, element.Equals, rejectInteractiveDescendantHit);
+        if (targetHit is null) throw new PointerOcclusionException(point, runtimeId.ToArray());
+        if (!capturePointHit) return target;
+        return target with
+        {
+            InitialHitRuntimeId = ReferenceEquals(actualHit, targetHit)
+                ? target.RuntimeId
+                : actualHit?.FrameworkAutomationElement.RuntimeId.ValueOrDefault?.ToArray()
+        };
     }
 
     internal static AutomationElement? FindHitTarget(AutomationElement? hit, Predicate<AutomationElement> matches,
