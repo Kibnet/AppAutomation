@@ -88,15 +88,80 @@ public sealed class DesktopPointerControllerTests
     }
 
     [Test]
-    public async Task Click_SavesImmediatelyBeforeActionAndRestoresWithAllButtonsUp()
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    public async Task Click_SavesAfterLookupAndOnlyRestoresACursorTheUserDidNotTakeOver(
+        bool userMovedAfterClick, bool userMovedDuringRestore)
     {
         var fake = new FakeBackend();
         var coordinator = new FakeCoordinator();
-        await Controller(fake, coordinator).RunAsync("click", TimeSpan.FromSeconds(1), op => op.ClickAsync(Target, new()));
-        await Assert.That(fake.State.Position).IsEqualTo(Saved);
-        await Assert.That(fake.Events.SequenceEqual(["move:140,160", "down:Left", "up:Left", "move:77,88"])).IsTrue();
+        using var session = new PointerSession();
+        var afterLookup = new Point(85, 95);
+        var afterClick = new Point(210, 220);
+        if (userMovedDuringRestore)
+            fake.AfterSetPosition = point =>
+            {
+                if (point == afterLookup) fake.State = fake.State with { Position = afterClick };
+            };
+        await Controller(fake, coordinator).RunAsync("click", TimeSpan.FromSeconds(1), async operation =>
+        {
+            fake.State = fake.State with { Position = afterLookup };
+            operation.Check();
+            await Assert.That(fake.Events.Count).IsEqualTo(0);
+            await operation.ClickAsync(Target, new());
+            if (userMovedAfterClick) fake.State = fake.State with { Position = afterClick };
+        }, session: session, shareCursorAroundClick: true);
+
+        await Assert.That(fake.State.Position).IsEqualTo(userMovedAfterClick || userMovedDuringRestore ? afterClick : afterLookup);
+        string[] pressed = ["move:140,160", "down:Left", "up:Left"];
+        await Assert.That(fake.Events.SequenceEqual(userMovedAfterClick ? pressed : [.. pressed, "move:85,95"])).IsTrue();
         await Assert.That(fake.MovedWhilePressed).IsFalse();
+        await Assert.That(session.IsFaulted).IsFalse();
         await Assert.That(coordinator.Releases).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(true, false, 2)]
+    [Arguments(false, false, 2)]
+    [Arguments(true, true, 2)]
+    [Arguments(false, true, 2)]
+    [Arguments(true, false, 3)]
+    [Arguments(true, false, null)]
+    public async Task Click_ShiftBeforePressMustHitTheSameTarget(bool stillOverTarget, bool movedDuringHitTest, int? hitItemId)
+    {
+        var shifted = new Point(Target.X + 2, Target.Y);
+        var fake = new FakeBackend { FirstMovePosition = movedDuringHitTest ? null : shifted };
+        var resolved = new DesktopPointerTarget(Target, 1, IntPtr.Zero, "container", [1], RequireEnabled: true)
+        {
+            InitialHitRuntimeId = [1, 2]
+        };
+        var checkedPoints = new List<Point>();
+        var error = await Capture(() => Controller(fake).RunAsync("click", TimeSpan.FromSeconds(1), operation =>
+            operation.ClickAsync(Target, new(), point =>
+            {
+                checkedPoints.Add(point);
+                if (movedDuringHitTest && point == Target) fake.State = fake.State with { Position = shifted };
+                if (point != shifted) return;
+                if (!stillOverTarget) throw new PointerOcclusionException(point, resolved.RuntimeId, late: true);
+                resolved.ValidateShiftedHit(hitItemId is { } id ? [1, id] : null);
+            }, allowShiftWithinTarget: true), shareCursorAroundClick: true));
+
+        var sameHit = stillOverTarget && hitItemId == 2;
+        await Assert.That(checkedPoints.SequenceEqual(movedDuringHitTest ? [Target, shifted] : [shifted])).IsTrue();
+        await Assert.That(fake.DownPositions.Count).IsEqualTo(sameHit ? 1 : 0);
+        if (sameHit)
+        {
+            await Assert.That(error).IsNull();
+            await Assert.That(fake.DownPositions[0]).IsEqualTo(shifted);
+            await Assert.That(fake.State.Position).IsEqualTo(Saved);
+        }
+        else
+        {
+            await Assert.That(error is PointerInterferenceException).IsTrue();
+            await Assert.That(fake.State.Position).IsEqualTo(shifted);
+            await Assert.That(fake.Events.SequenceEqual(["move:140,160"])).IsTrue();
+        }
     }
 
     [Test]
@@ -165,7 +230,7 @@ public sealed class DesktopPointerControllerTests
         var fake = new FakeBackend { DoubleClickTime = TimeSpan.FromMilliseconds(50) };
         var validations = 0;
         var error = await Capture(() => Controller(fake).RunAsync("double", TimeSpan.FromSeconds(1),
-            op => op.ClickAsync(Target, new PointerClickOptions { ClickCount = 2 }, () =>
+            op => op.ClickAsync(Target, new PointerClickOptions { ClickCount = 2 }, _ =>
             {
                 if (++validations == 2) Thread.Sleep(80);
             })));
@@ -173,6 +238,23 @@ public sealed class DesktopPointerControllerTests
         await Assert.That(fake.DownPositions.Count).IsEqualTo(1);
         await Assert.That(fake.UpPositions.Count).IsEqualTo(1);
         await Assert.That(fake.State.Position).IsEqualTo(Saved);
+    }
+
+    [Test]
+    public async Task DoubleClick_ShiftBetweenPressesIsRejectedEvenOnTheSameTarget()
+    {
+        var fake = new FakeBackend { DoubleClickTime = TimeSpan.FromSeconds(1) };
+        var shifted = new Point(Target.X + 1, Target.Y);
+        var error = await Capture(() => Controller(fake).RunAsync("double", TimeSpan.FromSeconds(1),
+            operation => operation.ClickAsync(Target, new PointerClickOptions { ClickCount = 2 }, _ =>
+            {
+                if (fake.UpPositions.Count == 1) fake.State = fake.State with { Position = shifted };
+            }, allowShiftWithinTarget: true), shareCursorAroundClick: true));
+
+        await Assert.That(error is PointerInterferenceException).IsTrue();
+        await Assert.That(fake.DownPositions.Count).IsEqualTo(1);
+        await Assert.That(fake.UpPositions.Count).IsEqualTo(1);
+        await Assert.That(fake.State.Position).IsEqualTo(shifted);
     }
 
     [Test]
@@ -212,7 +294,7 @@ public sealed class DesktopPointerControllerTests
         var dismissals = 0;
         await Controller(fake, coordinator).RunAsync("recover", TimeSpan.FromSeconds(1), operation =>
         {
-            operation.RunBeforeOriginalPress(() => operation.ClickAsync(Target, new(), () =>
+            operation.RunBeforeOriginalPress(() => operation.ClickAsync(Target, new(), _ =>
             {
                 if (++validations == 1) throw new PointerOcclusionException(Target, [1], late: true);
             }).GetAwaiter().GetResult(), _ =>
@@ -222,7 +304,7 @@ public sealed class DesktopPointerControllerTests
                 return true;
             });
             return Task.CompletedTask;
-        });
+        }, shareCursorAroundClick: true);
 
         await Assert.That(dismissals).IsEqualTo(1);
         await Assert.That(fake.DownPositions.Count).IsEqualTo(2);
@@ -240,7 +322,7 @@ public sealed class DesktopPointerControllerTests
         var error = await Capture(() => Controller(fake).RunAsync("late-blocker", TimeSpan.FromSeconds(1), operation =>
         {
             operation.RunBeforeOriginalPress(() => operation.ClickAsync(Target,
-                new PointerClickOptions { ClickCount = 2 }, () =>
+                new PointerClickOptions { ClickCount = 2 }, _ =>
                 {
                     if (++validations == 2) throw new PointerOcclusionException(Target, [1], late: true);
                 }).GetAwaiter().GetResult(), _ => { dismissals++; return true; });
@@ -287,7 +369,7 @@ public sealed class DesktopPointerControllerTests
                 {
                     for (var index = 0; index < counters.Length; index++) counters[index]++;
                 });
-                operation.ClickAsync(Target, new(), () =>
+                operation.ClickAsync(Target, new(), _ =>
                 {
                     if (++validations == 1) throw new PointerOcclusionException(Target, [1], late: true);
                 }).GetAwaiter().GetResult();
@@ -592,11 +674,17 @@ public sealed class DesktopPointerControllerTests
     }
 
     [Test]
-    public async Task RestoreFailureAfterSuccess_IsReportedAsFailure()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RestoreFailureAfterSuccess_IsReportedAsFailure(bool sharedClick)
     {
         var fake = new FakeBackend { FailRestore = true };
-        var error = await Capture(() => Controller(fake).RunAsync("hover", TimeSpan.FromSeconds(1), op => op.HoverAsync(Target, _ => Task.CompletedTask)));
+        using var session = new PointerSession();
+        var error = await Capture(() => Controller(fake).RunAsync(sharedClick ? "click" : "hover", TimeSpan.FromSeconds(1),
+            op => sharedClick ? op.ClickAsync(Target, new()) : op.HoverAsync(Target, _ => Task.CompletedTask),
+            session: session, shareCursorAroundClick: sharedClick));
         await Assert.That(error is PointerCleanupException).IsTrue();
+        await Assert.That(session.IsFaulted).IsTrue();
     }
 
     [Test]
@@ -616,7 +704,7 @@ public sealed class DesktopPointerControllerTests
         var fake = new FakeBackend { IgnoreFirstMove = true };
         await Controller(fake).RunAsync("retry", TimeSpan.FromSeconds(1), op => op.ClickAsync(Target, new()));
         await Assert.That(fake.Events.Count(value => value == "move:140,160")).IsEqualTo(2);
-        fake = new FakeBackend { InterfereOnFirstMove = true };
+        fake = new FakeBackend { FirstMovePosition = new Point(310, 310) };
         var error = await Capture(() => Controller(fake).RunAsync("interference", TimeSpan.FromSeconds(1), op => op.ClickAsync(Target, new())));
         await Assert.That(error is PointerInterferenceException).IsTrue();
         await Assert.That(fake.Events.Count(value => value == "move:140,160")).IsEqualTo(1);
@@ -847,7 +935,7 @@ public sealed class DesktopPointerControllerTests
     {
         var fake = new FakeBackend();
         var error = await Capture(() => Controller(fake).RunAsync("click", TimeSpan.FromSeconds(1), op => op.ClickAsync(Target, new(),
-            () => throw new PointerInterferenceException("replacement"))));
+            _ => throw new PointerInterferenceException("replacement"))));
         await Assert.That(error is PointerInterferenceException).IsTrue();
         await Assert.That(fake.DownPositions.Count).IsEqualTo(0);
         await Assert.That(fake.State.Position).IsEqualTo(Saved);
@@ -855,7 +943,7 @@ public sealed class DesktopPointerControllerTests
         var checks = 0;
         fake = new FakeBackend();
         error = await Capture(() => Controller(fake).RunAsync("double", TimeSpan.FromSeconds(1), op => op.ClickAsync(Target, new PointerClickOptions { ClickCount = 2 },
-            () => { if (++checks == 2) throw new PointerInterferenceException("replaced after first click"); })));
+            _ => { if (++checks == 2) throw new PointerInterferenceException("replaced after first click"); })));
         await Assert.That(error is PointerInterferenceException).IsTrue();
         await Assert.That(fake.DownPositions.Count).IsEqualTo(1);
         await Assert.That(fake.State.Position).IsEqualTo(Saved);
@@ -922,8 +1010,9 @@ public sealed class DesktopPointerControllerTests
         internal bool FailDownAfterDelivery { get; init; }
         internal bool NeverReleaseOwnedButton { get; init; }
         internal bool FailRestore { get; init; }
+        internal Action<Point>? AfterSetPosition { get; set; }
         internal bool IgnoreFirstMove { get; init; }
-        internal bool InterfereOnFirstMove { get; init; }
+        internal Point? FirstMovePosition { get; init; }
         internal bool DesktopUnavailable { get; init; }
         internal bool FailFirstUp { get; init; }
         internal bool DeliverFailedUp { get; init; }
@@ -952,7 +1041,8 @@ public sealed class DesktopPointerControllerTests
             _moves++;
             if (FailRestore && point == Saved) throw new InvalidOperationException("restore failed");
             if (IgnoreFirstMove && _moves == 1) return;
-            State = State with { Position = InterfereOnFirstMove && _moves == 1 ? new Point(310, 310) : point };
+            State = State with { Position = _moves == 1 ? FirstMovePosition ?? point : point };
+            AfterSetPosition?.Invoke(point);
         }
         public void MoveWithInput(Point point) { MotionPackets++; SetPosition(point); }
         public void Down(PointerButton button)

@@ -8,7 +8,8 @@ namespace AppAutomation.FlaUI.Input;
 
 /// <summary>
 /// Explicit physical desktop gestures. Each call saves the current cursor position after acquiring
-/// ownership and restores it after the gesture, including cancellation and assertion failures.
+/// ownership and attempts to restore it after the gesture, including cancellation and assertion failures.
+/// Clicks leave the cursor alone if the user has moved it after the gesture.
 /// </summary>
 public static class DesktopPointer
 {
@@ -30,7 +31,7 @@ public static class DesktopPointer
         return new Registration(session);
     }
 
-    /// <summary>Clicks a freshly resolved target, then returns the physical cursor.</summary>
+    /// <summary>Clicks a freshly resolved target, then returns the cursor unless it has been moved by the user.</summary>
     public static Task ClickAsync(Func<AutomationElement> target, PointerClickOptions? options = null, CancellationToken cancellationToken = default)
     {
         options ??= new PointerClickOptions();
@@ -220,7 +221,7 @@ public static class DesktopPointer
                     operation.ClickForSelection(resolved.Point, modifier, () =>
                     {
                         verifyBeforeClick();
-                        resolved.ValidateExact(preparation);
+                        resolved.ValidateExact(resolved.Point, preparation);
                     });
                 }, obstruction => preparation?.Recover(target(), obstruction, operation) == true);
             });
@@ -270,7 +271,7 @@ public static class DesktopPointer
                 operation.Log("foreground-refused", detail: DesktopPointerTargetResolver.DescribeForeground(owner, processId));
                 throw new PointerInterferenceException(message);
             }
-        }, session: session).GetAwaiter().GetResult();
+        }, session: session, shareCursorAroundClick: true).GetAwaiter().GetResult();
         return result;
     }
 
@@ -325,7 +326,7 @@ public static class DesktopPointer
             operation => ClickInOperation(operation, target, options, prepare, pointFactory, processId, reason,
                 profile: profile, preparation: preparation, hasFreshIntent: hasFreshIntent,
                 validateBeforePress: validateBeforePress),
-            token, session, profile);
+            token, session, profile, shareCursorAroundClick: true);
     }
 
     private static Task ClickInOperation(DesktopPointerController.PointerOperation operation, Func<AutomationElement> target,
@@ -335,24 +336,25 @@ public static class DesktopPointer
     {
         if (reason != null) operation.Log("physical-fallback", detail: reason);
         var preparationOnce = new PointerPreparationOnce();
+        var allowShiftWithinTarget = pointFactory is null;
         operation.RunBeforeOriginalPress(() =>
         {
             DesktopPointerTarget ResolveCurrent() => DesktopPointerTargetResolver.Resolve(target, true, element =>
                 preparationOnce.Run(() => prepare?.Invoke(element)), pointFactory, processId,
                 activateWindow: activateWindow, profile: profile,
                 rejectInteractiveDescendantHit: options.RejectInteractiveDescendantHit, check: operation.Check,
-                checkBeforePreparation: hasFreshIntent, preparation: preparation);
+                checkBeforePreparation: hasFreshIntent, preparation: preparation, capturePointHit: allowShiftWithinTarget);
             var resolved = ResolveCurrent();
             if (operation.WaitForGestureSeparation(resolved.Point)) resolved = ResolveCurrent();
             profile?.Mark("pointer-check-before-click", $"remaining={operation.Remaining.TotalMilliseconds:0}ms");
             operation.Check();
             operation.Log("target", resolved.Point, $"pid={resolved.ProcessId}; hwnd={resolved.Window}; locator={resolved.Locator}");
             profile?.Mark("pointer-send-click", $"remaining={operation.Remaining.TotalMilliseconds:0}ms");
-            operation.ClickAsync(resolved.Point, options, () =>
+            operation.ClickAsync(resolved.Point, options, point =>
             {
                 validateBeforePress?.Invoke();
-                resolved.ValidateExact(preparation);
-            }).GetAwaiter().GetResult();
+                resolved.ValidateExact(point, preparation);
+            }, allowShiftWithinTarget: allowShiftWithinTarget).GetAwaiter().GetResult();
         }, obstruction => hasFreshIntent && preparation?.Recover(target(), obstruction, operation) == true);
         return Task.CompletedTask;
     }

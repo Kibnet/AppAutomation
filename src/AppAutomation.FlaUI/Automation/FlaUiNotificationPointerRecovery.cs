@@ -63,7 +63,7 @@ public sealed partial class FlaUiControlResolver
             }
             else
             {
-                operation.ClickAsync(closeTarget.Point, new PointerClickOptions(), ValidateClose,
+                operation.ClickAsync(closeTarget.Point, new PointerClickOptions(), _ => ValidateClose(),
                     auxiliary: true).GetAwaiter().GetResult();
             }
         }
