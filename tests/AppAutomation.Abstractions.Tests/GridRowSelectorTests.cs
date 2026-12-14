@@ -158,7 +158,9 @@ public sealed class GridRowSelectorTests
             var failure = Assert.Throws<TimeoutException>(() => GridRowKeyReader.CaptureFirst(grid, timeoutMs: 150));
             await Assert.That(failure.Message).Contains("attempts=");
             await Assert.That(failure.Message).Contains("candidate=");
-            await Assert.That(failure.Message).Contains("state=NotFound");
+            // The budget can expire after reading the last candidate but before resolving it.
+            await Assert.That(failure.Message.Contains("state=NotFound;", StringComparison.Ordinal)
+                || failure.Message.Contains("state=<not resolved>;", StringComparison.Ordinal)).IsTrue();
             await Assert.That(failure.Message).Contains("remaining=");
             await Assert.That(fixture.Grid.IdentityReads > 1).IsTrue();
         }

@@ -74,6 +74,24 @@ internal sealed unsafe class NativeGraphicsCapture : IDisposable
         }
     }
 
+    private NativeGraphicsCapture(NativeGraphicsCapture primary, nint handle)
+    {
+        _device = NativeCom.Retain(primary._device);
+        _context = NativeCom.Retain(primary._context);
+        _graphicsDevice = NativeCom.Retain(primary._graphicsDevice);
+        try
+        {
+            OpenWindow(handle);
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    public NativeGraphicsCapture OpenOwnedWindow(nint handle) => new(this, handle);
+
     public void OpenWindow(nint handle) => OpenWindow(handle, null);
 
     private void OpenWindow(nint handle, SizeInt32? renderedSize)
@@ -219,7 +237,7 @@ internal sealed unsafe class NativeGraphicsCapture : IDisposable
 
     private static void ValidateSize(SizeInt32 size)
     {
-        if (size.Width <= 0 || size.Height <= 0 || (long)size.Width * size.Height > 16_777_216)
+        if (size.Width <= 0 || size.Height <= 0 || (long)size.Width * size.Height > WindowFrame.MaximumPixels)
             throw new InvalidOperationException("Unsupported window capture size.");
     }
 
@@ -293,6 +311,12 @@ internal static unsafe class NativeCom
     {
         if (instance != 0)
             _ = ((delegate* unmanaged[Stdcall]<nint, uint>)Vtable(instance)[2])(instance);
+    }
+
+    public static nint Retain(nint instance)
+    {
+        _ = ((delegate* unmanaged[Stdcall]<nint, uint>)Vtable(instance)[1])(instance);
+        return instance;
     }
 
     public static void Release(ref nint instance)

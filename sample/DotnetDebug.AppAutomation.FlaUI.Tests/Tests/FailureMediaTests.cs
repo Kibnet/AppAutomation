@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Drawing;
 using System.Runtime.Versioning;
 using System.Text;
 using AppAutomation.FlaUI.Session;
@@ -58,6 +59,57 @@ public sealed class FailureMediaTests
             File.Delete(video);
             directory.Delete(recursive: false);
         }
+    }
+
+    [Test]
+    public async Task PopupCaptureAcceptsOnlyWindowsOwnedByTheCurrentSessionWindow()
+    {
+        var windows = new Dictionary<nint, (uint ProcessId, nint Owner)>
+        {
+            [2] = (10, 1),
+            [3] = (10, 2),
+            [4] = (20, 1),
+            [5] = (10, 0),
+            [6] = (10, 4)
+        };
+        bool IsOwned(nint window, nint excluded = 0) =>
+            WindowCaptureScope.HasVerifiedOwner(window, 1, excluded, 10, handle => windows[handle]);
+
+        await Assert.That(IsOwned(2)).IsTrue();
+        await Assert.That(IsOwned(3)).IsTrue();
+        await Assert.That(IsOwned(4)).IsFalse();
+        await Assert.That(IsOwned(5)).IsFalse();
+        await Assert.That(IsOwned(6)).IsFalse();
+        await Assert.That(IsOwned(3, excluded: 2)).IsFalse();
+    }
+
+    [Test]
+    public async Task PopupVideoDrawsLayersOverTheWindowWithoutChangingTheScreenshotFrame()
+    {
+        var main = new WindowFrame(3, 2);
+        Array.Fill(main.Pixels, (byte)40);
+        var popup = new WindowFrame(3, 1);
+        new byte[] { 0, 0, 240, 255, 0, 0, 0, 0, 0, 60, 0, 255 }.CopyTo(popup.Pixels, 0);
+        var frontPopup = new WindowFrame(1, 1);
+        new byte[] { 64, 0, 0, 128 }.CopyTo(frontPopup.Pixels, 0);
+
+        var mainBounds = new Rectangle(-100, 40, 3, 2);
+        var video = VideoWindowComposition.Compose(main, mainBounds,
+            [
+                new VideoWindowLayer(new Rectangle(-99, 41, 1, 1), frontPopup),
+                new VideoWindowLayer(new Rectangle(-99, 41, 3, 1), popup)
+            ], reusable: null);
+
+        await Assert.That(video.Width).IsEqualTo(4);
+        await Assert.That(video.Height).IsEqualTo(2);
+        // Outside the base window the canvas is blank unless an owned popup supplies a pixel.
+        await Assert.That(video.Pixels.AsSpan(12, 4).ToArray()).IsEquivalentTo(new byte[] { 0, 0, 0, 0 });
+        await Assert.That(video.Pixels[20]).IsEqualTo((byte)64);
+        await Assert.That(video.Pixels[22]).IsEqualTo((byte)120);
+        await Assert.That(video.Pixels[26]).IsEqualTo((byte)40);
+        await Assert.That(video.Pixels[29]).IsEqualTo((byte)60);
+        await Assert.That(main.Pixels.All(static component => component == 40)).IsTrue();
+        await Assert.That(ReferenceEquals(VideoWindowComposition.Compose(main, mainBounds, [], video), main)).IsTrue();
     }
 
     [Test]

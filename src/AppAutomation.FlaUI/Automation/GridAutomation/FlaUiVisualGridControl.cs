@@ -4892,14 +4892,16 @@ public sealed partial class FlaUiControlResolver
             GridScrollPosition position,
             Stopwatch stopwatch,
             int timeoutMs,
-            bool allowUserInput = true)
+            bool allowUserInput = true,
+            IReadOnlyList<GridRowAutomationProperty>? rowSignatureProperties = null)
         {
             if (stopwatch.ElapsedMilliseconds >= timeoutMs)
             {
                 return false;
             }
 
-            var previous = ReadVisibleNativeRowSignature();
+            if (rowSignatureProperties is not null) _prefetchedNativeRows = null;
+            var previous = ReadVisibleNativeRowSignature(rowSignatureProperties);
             if (allowUserInput && position.RangeValue is { } targetRange
                 && scroll.RangeValuePattern is not null)
             {
@@ -4910,7 +4912,8 @@ public sealed partial class FlaUiControlResolver
                         previous,
                         stopwatch,
                         timeoutMs,
-                        maximumWaitMilliseconds: 1000))
+                        maximumWaitMilliseconds: 1000,
+                        rowSignatureProperties: rowSignatureProperties))
                 {
                     return true;
                 }
@@ -4939,7 +4942,8 @@ public sealed partial class FlaUiControlResolver
                 return false;
             }
 
-            return WaitForVisibleNativeRowsToChange(previous, stopwatch, timeoutMs);
+            return WaitForVisibleNativeRowsToChange(previous, stopwatch, timeoutMs,
+                rowSignatureProperties: rowSignatureProperties);
         }
 
         private bool TryDragGridThumbToStart(GridScrollState scroll)
@@ -5028,13 +5032,18 @@ public sealed partial class FlaUiControlResolver
             });
         }
 
-        private string ReadVisibleNativeRowSignature()
+        private string ReadVisibleNativeRowSignature(IReadOnlyList<GridRowAutomationProperty>? rowSignatureProperties = null)
         {
-            return CreateNativeRowSignature(ReadNativeDataRows());
+            return CreateNativeRowSignature(ReadNativeDataRows(includeCells: rowSignatureProperties is null), rowSignatureProperties);
         }
 
-        private string CreateNativeRowSignature(IEnumerable<NativeFlaUiRow> rows)
+        private string CreateNativeRowSignature(IEnumerable<NativeFlaUiRow> rows) =>
+            CreateNativeRowSignature(rows, null);
+
+        private string CreateNativeRowSignature(IEnumerable<NativeFlaUiRow> rows,
+            IReadOnlyList<GridRowAutomationProperty>? rowSignatureProperties)
         {
+            var properties = rowSignatureProperties ?? _nativeSignatureRowProperties;
             return string.Join(
                 "\u001e",
                 rows.Where(static row => row.IsVisible).Select(row =>
@@ -5049,7 +5058,7 @@ public sealed partial class FlaUiControlResolver
                         TryRead(() => row.Element.BoundingRectangle),
                         string.Join(
                             "\u001d",
-                            _nativeSignatureRowProperties.Select(property =>
+                            properties.Select(property =>
                                 FlaUiGridRowAutomationValueReader.Read(row.Element, property))),
                         string.Join(
                             "\u001d",
@@ -5111,7 +5120,8 @@ public sealed partial class FlaUiControlResolver
             string previous,
             Stopwatch stopwatch,
             int timeoutMs,
-            int maximumWaitMilliseconds = 300)
+            int maximumWaitMilliseconds = 300,
+            IReadOnlyList<GridRowAutomationProperty>? rowSignatureProperties = null)
         {
             var waitDeadline = Math.Min(
                 timeoutMs,
@@ -5125,10 +5135,11 @@ public sealed partial class FlaUiControlResolver
                 }
 
                 Thread.Sleep(Math.Min(25, remaining));
-                var rows = ReadNativeDataRows();
-                if (!string.Equals(previous, CreateNativeRowSignature(rows), StringComparison.Ordinal))
+                var rows = ReadNativeDataRows(includeCells: rowSignatureProperties is null);
+                if (!string.Equals(previous, CreateNativeRowSignature(rows, rowSignatureProperties), StringComparison.Ordinal))
                 {
-                    _prefetchedNativeRows = rows;
+                    // This cache is read by callers that expect the cells to be available.
+                    if (rowSignatureProperties is null) _prefetchedNativeRows = rows;
                     return true;
                 }
             }
