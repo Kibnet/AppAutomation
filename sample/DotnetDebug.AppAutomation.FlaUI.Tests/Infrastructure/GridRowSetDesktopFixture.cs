@@ -22,42 +22,66 @@ internal sealed class GridRowSetDesktopFixture : IDisposable
     public GridRowSetDesktopFixture(TimeSpan? startupTimeout = null, Action? beforeShow = null, bool compositeKey = false)
     {
         var ready = new TaskCompletionSource<(nint Handle, DataGrid Grid)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startupStage = "starting the STA thread";
         _thread = new Thread(() =>
         {
             System.Windows.Window? window = null;
             try
             {
-                Volatile.Write(ref _dispatcher, Dispatcher.CurrentDispatcher);
+                var dispatcher = Dispatcher.CurrentDispatcher;
+                Volatile.Write(ref _dispatcher, dispatcher);
                 if (Volatile.Read(ref _stopping) != 0) return;
-                var grid = new DataGrid
+                Volatile.Write(ref startupStage, "waiting for the dispatcher");
+                dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(ShowWindow));
+                Dispatcher.Run();
+
+                void ShowWindow()
                 {
-                    AutoGenerateColumns = false, IsReadOnly = true, EnableRowVirtualization = true,
-                    SelectionMode = DataGridSelectionMode.Extended, SelectionUnit = DataGridSelectionUnit.FullRow,
-                    ItemsSource = Enumerable.Range(1, 14).Select(number => new Item($"ROW-{number:D2}")).ToArray()
-                };
-                grid.Columns.Add(new DataGridTextColumn
-                {
-                    Header = "Key", Binding = new Binding(nameof(Item.Key)),
-                    Width = compositeKey ? new DataGridLength(500) : DataGridLength.Auto
-                });
-                if (compositeKey)
-                {
+                    if (Volatile.Read(ref _stopping) != 0) return;
+                    Volatile.Write(ref startupStage, "creating the window");
+                    var grid = new DataGrid
+                    {
+                        AutoGenerateColumns = false, IsReadOnly = true, EnableRowVirtualization = true,
+                        SelectionMode = DataGridSelectionMode.Extended, SelectionUnit = DataGridSelectionUnit.FullRow,
+                        ItemsSource = Enumerable.Range(1, 14).Select(number => new Item($"ROW-{number:D2}")).ToArray()
+                    };
                     grid.Columns.Add(new DataGridTextColumn
                     {
-                        Header = "Suffix", Binding = new Binding(nameof(Item.Suffix)), Width = new DataGridLength(500)
+                        Header = "Key", Binding = new Binding(nameof(Item.Key)),
+                        Width = compositeKey ? new DataGridLength(500) : DataGridLength.Auto
                     });
+                    if (compositeKey)
+                    {
+                        grid.Columns.Add(new DataGridTextColumn
+                        {
+                            Header = "Suffix", Binding = new Binding(nameof(Item.Suffix)), Width = new DataGridLength(500)
+                        });
+                    }
+                    AutomationProperties.SetAutomationId(grid, "ArmComplexDataGridControl");
+                    window = new System.Windows.Window { Content = grid, Width = 420, Height = 200, Title = "Grid selection fixture" };
+                    if (beforeShow is not null)
+                    {
+                        Volatile.Write(ref startupStage, "running the pre-show hook");
+                        beforeShow();
+                    }
+                    if (Volatile.Read(ref _stopping) != 0) return;
+                    Volatile.Write(ref startupStage, "showing the window");
+                    window.Show();
+                    var handle = new WindowInteropHelper(window).Handle;
+
+                    Volatile.Write(ref startupStage, "waiting for the initial layout");
+                    dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+                    {
+                        if (Volatile.Read(ref _stopping) == 0)
+                            ready.TrySetResult((handle, grid));
+                    }));
                 }
-                AutomationProperties.SetAutomationId(grid, "ArmComplexDataGridControl");
-                window = new System.Windows.Window { Content = grid, Width = 420, Height = 200, Title = "Grid selection fixture" };
-                beforeShow?.Invoke();
-                if (Volatile.Read(ref _stopping) != 0) return;
-                window.Show();
-                grid.UpdateLayout();
-                if (Volatile.Read(ref _stopping) != 0) return;
-                ready.TrySetResult((new WindowInteropHelper(window).Handle, grid));
-                if (Volatile.Read(ref _stopping) == 0) Dispatcher.Run();
             }
-            catch (Exception error) { ready.TrySetException(error); }
+            catch (Exception error)
+            {
+                if (Volatile.Read(ref _stopping) == 0)
+                    ready.TrySetException(error);
+            }
             finally
             {
                 try { if (window?.IsVisible == true) window.Close(); }
@@ -69,7 +93,7 @@ internal sealed class GridRowSetDesktopFixture : IDisposable
         UIA3Automation? automation = null;
         try
         {
-            var (handle, grid) = ready.Task.WaitAsync(startupTimeout ?? TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+            var (handle, grid) = WaitUntilReady();
             _grid = grid;
             automation = new UIA3Automation();
             Window = automation.FromHandle(handle).AsWindow();
@@ -80,6 +104,16 @@ internal sealed class GridRowSetDesktopFixture : IDisposable
             try { Stop(automation); }
             catch (Exception cleanup) { error.Data["FixtureCleanup"] = cleanup; }
             throw;
+        }
+
+        (nint Handle, DataGrid Grid) WaitUntilReady()
+        {
+            var timeout = startupTimeout ?? TimeSpan.FromSeconds(10);
+            try { return ready.Task.WaitAsync(timeout).GetAwaiter().GetResult(); }
+            catch (TimeoutException error) when (!ready.Task.IsFaulted)
+            {
+                throw new TimeoutException($"The grid selection fixture timed out while {Volatile.Read(ref startupStage)}.", error);
+            }
         }
     }
 

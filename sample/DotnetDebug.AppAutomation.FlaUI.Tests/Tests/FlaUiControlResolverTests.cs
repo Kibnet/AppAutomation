@@ -173,14 +173,17 @@ public sealed class FlaUiControlResolverTests
     public async Task GridRowSetFixtureJoinsTheStaThreadWhenStartupTimesOut()
     {
         Thread? worker = null;
+        var ranOnDispatcher = false;
         using var entered = new ManualResetEventSlim();
         using var exit = new ManualResetEventSlim();
         var startup = Task.Run(() => Assert.Throws<TimeoutException>(() =>
             new GridRowSetDesktopFixture(TimeSpan.FromSeconds(1), () =>
             {
                 worker = Thread.CurrentThread;
+                ranOnDispatcher = SynchronizationContext.Current is System.Windows.Threading.DispatcherSynchronizationContext;
                 entered.Set();
                 exit.Wait(TimeSpan.FromSeconds(4));
+                throw new InvalidOperationException("The startup timeout test must not show a window.");
             })));
         try
         {
@@ -190,6 +193,8 @@ public sealed class FlaUiControlResolverTests
         finally { exit.Set(); }
         var timeout = await startup;
         await Assert.That(timeout).IsNotNull();
+        await Assert.That(timeout!.Message).Contains("running the pre-show hook");
+        await Assert.That(ranOnDispatcher).IsTrue();
         await Assert.That(worker?.IsAlive).IsEqualTo(false);
     }
 
