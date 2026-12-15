@@ -407,7 +407,12 @@ internal sealed record RecorderGeneratedValueOption(
     string VariableName,
     int Ordinal,
     string PreviewValue,
-    RecorderGeneratedValueKind Kind = RecorderGeneratedValueKind.Text);
+    RecorderGeneratedValueKind Kind = RecorderGeneratedValueKind.Text,
+    RecordedNumberOptions? NumberOptions = null,
+    decimal? NumberPreview = null)
+{
+    internal bool CanCompareTo(RecorderValueKind? kind) => RecorderGeneratedValueFormats.CanCompare(Kind, NumberOptions, kind);
+}
 
 internal sealed record RecorderCopiedValueOption(
     Guid CopiedValueId,
@@ -600,6 +605,12 @@ internal sealed record RecordedStep(
     public bool WaitForValue { get; init; }
 
     public RecorderGeneratedValueKind GeneratedValueKind { get; init; }
+
+    public RecordedNumberOptions? GeneratedNumberOptions { get; init; }
+
+    public decimal? GeneratedNumberPreview { get; init; }
+
+    public RecordedNumberTargetRange? GeneratedNumberSpinnerRange { get; init; }
 
     public Guid? GridRowAnchorCheckpointId { get; init; }
 

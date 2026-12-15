@@ -2146,7 +2146,7 @@ public sealed partial class HeadlessControlResolver : IUiControlResolver, IUiArt
         }
     }
 
-    private sealed class HeadlessSpinnerControl : HeadlessControlBase<Spinner>, ISpinnerControl
+    private sealed class HeadlessSpinnerControl : HeadlessControlBase<Spinner>, ISpinnerControl, IAppliedSpinnerValueControl
     {
         public HeadlessSpinnerControl(Spinner inner) : base(inner)
         {
@@ -2157,6 +2157,8 @@ public sealed partial class HeadlessControlResolver : IUiControlResolver, IUiArt
             get => Inner.Value;
             set => Inner.Value = value;
         }
+
+        public double? ReadAppliedValue() => Inner.ReadAppliedValue();
     }
 
     private sealed class HeadlessTabControl : HeadlessControlBase<Tab>, ITabControl

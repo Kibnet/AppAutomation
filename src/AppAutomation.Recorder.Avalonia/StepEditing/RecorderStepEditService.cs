@@ -48,9 +48,7 @@ internal static class RecorderStepEditService
         var compatibleCheckpoints = step.ValueKind is { } valueKind
             ? checkpoints.Where(option => option.ValueKind == valueKind).ToArray()
             : Array.Empty<RecorderCheckpointOption>();
-        var compatibleGeneratedValues = step.ValueKind is RecorderValueKind.Text or RecorderValueKind.GridCellText
-            ? generatedValues.ToArray()
-            : Array.Empty<RecorderGeneratedValueOption>();
+        var compatibleGeneratedValues = generatedValues.Where(option => option.CanCompareTo(step.ValueKind)).ToArray();
         var isKeyCheckpoint = step.ActionKind == RecordedActionKind.CaptureCheckpoint
             && step.GridRowConditions is { Count: > 0 } identity
             && identity.Any(condition => string.Equals(
@@ -84,7 +82,8 @@ internal static class RecorderStepEditService
             .Select(static option => new RecorderGridRowVariableOption(
                 $"{option.VariableName} (checkpoint · {option.ControlName})",
                 new RecorderGridRowValueReference(RecorderGridRowValueSourceKind.Checkpoint, option.CheckpointId)))
-            .Concat(generatedValues.Select(static option => new RecorderGridRowVariableOption(
+            .Concat(generatedValues.Where(static option => option.Kind != RecorderGeneratedValueKind.Number)
+                .Select(static option => new RecorderGridRowVariableOption(
                 $"{option.VariableName} (generated)",
                 new RecorderGridRowValueReference(RecorderGridRowValueSourceKind.GeneratedValue, option.GeneratedValueId))))
             .Concat(copiedValues
@@ -158,6 +157,7 @@ internal static class RecorderStepEditService
             WaitForValue = step.WaitForValue,
             GridHeader = step.GridHeader,
             TextTransform = step.TextTransform,
+            GeneratedNumberOptions = step.GeneratedNumberOptions,
             SourceTextPreview = step.CapturedDisplayText ?? currentValuePreview
         };
         return true;
@@ -275,6 +275,9 @@ internal static class RecorderStepEditService
             GeneratedValueVariableName = source.DefinesGeneratedValue
                 ? draft.VariableName?.Trim()
                 : target.GeneratedValueVariableName,
+            GeneratedNumberOptions = source.DefinesGeneratedValue && source.GeneratedValueKind == RecorderGeneratedValueKind.Number
+                ? draft.GeneratedNumberOptions
+                : target.GeneratedNumberOptions,
             CopiedValueVariableName = source.ActionKind == RecordedActionKind.CaptureCopiedValue
                 ? draft.VariableName?.Trim()
                 : target.CopiedValueVariableName,

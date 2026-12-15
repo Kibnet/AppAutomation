@@ -416,7 +416,8 @@ internal sealed class AuthoringCodeGenerator
                 propertyNamesByControlKey,
                 spinnerKeyVariables,
                 numericTypes,
-                gridTargets));
+                gridTargets,
+                graphValidation.GeneratedNumbers));
         }
 
         if (graphValidation.GeneratedValueSeriesVariable is { } generatedValueSeriesVariable)
@@ -655,7 +656,8 @@ internal sealed class AuthoringCodeGenerator
                 gridRowAnchorNames,
                 spinnerKeyVariables: spinnerKeyVariables,
                 numericTypes: numericTypes,
-                gridTargets: gridTargets));
+                gridTargets: gridTargets,
+                generatedNumbers: graphValidation.GeneratedNumbers));
         }
 
         return builder.ToString().TrimEnd();
@@ -716,7 +718,8 @@ internal sealed class AuthoringCodeGenerator
             gridRowAnchorNames,
             spinnerKeyVariables: spinnerKeyVariables,
             numericTypes: RecorderStatementEmitter.CreateNumericTypes(scenarioSteps),
-            gridTargets: gridTargets);
+            gridTargets: gridTargets,
+            generatedNumbers: graphValidation.GeneratedNumbers);
         return step.DefinesGeneratedValue && graphValidation.GeneratedValueSeriesVariable is { } seriesVariable
             ? $"var {seriesVariable} = RecordedValueGenerator.Start();{Environment.NewLine}{statement}"
             : statement;

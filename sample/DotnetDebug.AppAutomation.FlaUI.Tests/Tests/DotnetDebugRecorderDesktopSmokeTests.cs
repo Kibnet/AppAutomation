@@ -1,18 +1,25 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using AppAutomation.Abstractions;
 using AppAutomation.FlaUI.Automation;
 using AppAutomation.FlaUI.Session;
 using AppAutomation.Session.Contracts;
 using AppAutomation.TestHost.Avalonia;
+using AppAutomation.Windows.Media;
+using DotnetDebug.AppAutomation.Authoring.Pages;
 using DotnetDebug.AppAutomation.FlaUI.Tests.Infrastructure;
 using DotnetDebug.AppAutomation.TestHost;
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Capturing;
+using FlaUI.Core.Conditions;
 using FlaUI.Core.Definitions;
 using FlaUI.Core.Input;
 using FlaUI.Core.WindowsAPI;
 using FlaUI.UIA3;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using TUnit.Assertions;
 using TUnit.Core;
 using Regex = System.Text.RegularExpressions.Regex;
@@ -103,6 +110,196 @@ public sealed class DotnetDebugRecorderDesktopSmokeTests
                 "Page.EnterText(static page => page.MixCountSpinner",
                 StringComparison.Ordinal)).IsEqualTo(false);
         }
+    }
+
+    [Test]
+    [NotInParallel(DesktopUiConstraint)]
+    public async Task RecorderSmokeGeneratedNumberReplaysInFlaUi()
+    {
+        DesktopUiAvailabilityGuard.SkipIfUnavailable();
+
+        var scenarioName = CreateScenarioName("GeneratedNumber");
+        using var outputDirectory = TemporaryDirectory.Create("DotnetDebugRecorderSmoke");
+        using var session = DesktopAppSession.Launch(
+            CreateRecorderLaunchOptions(scenarioName, outputDirectory.FullPath, showOverlay: true));
+        using var automation = new UIA3Automation();
+
+        var desktop = automation.GetDesktop();
+        var conditions = automation.ConditionFactory;
+        var processId = session.MainWindow.Properties.ProcessId.Value;
+        var owned = conditions.ByProcessId(processId);
+        var wait = new UiWaitOptions { Timeout = TimeSpan.FromSeconds(10), PollInterval = PollInterval };
+        var overlay = UiWait.Until(
+            () => desktop.FindFirstChild(owned.And(conditions.ByName("AppAutomation Recorder")))?.AsWindow(),
+            static window => window is not null, wait, "Recorder overlay window was not found.")!;
+        var app = UiWait.Until(
+            () => desktop.FindFirstChild(owned.And(conditions.ByName("DotnetDebug - Math Operations Showcase")))?.AsWindow(),
+            static window => window is not null, wait, "DotnetDebug application window was not found.")!;
+        var page = new MainWindowPage(new FlaUiControlResolver(app, conditions));
+        page.SelectTabItem(static candidate => candidate.ControlMixTabItem);
+        var record = FindElement(overlay, session, "RecordButton").AsButton();
+        var save = FindElement(overlay, session, "SaveButton").AsButton();
+
+        // Explicit local evidence only: the normal passing test does not keep a video.
+        var evidenceDirectory = Environment.GetEnvironmentVariable("APPAUTOMATION_RECORDER_NUMBER_ARTIFACTS");
+        await using var video = string.IsNullOrWhiteSpace(evidenceDirectory)
+            ? null
+            : WindowMediaRecording.Start((nint)overlay.Properties.NativeWindowHandle.Value, processId,
+                Path.Combine(Directory.CreateDirectory(evidenceDirectory).FullName, $"{scenarioName}.mp4"),
+                includeOwnedPopupsInVideo: true);
+
+        AutomationElement FindInOverlay(ConditionBase condition, string description, Predicate<AutomationElement>? match = null) =>
+            UiWait.Until(
+                () => overlay.FindAllDescendants(condition)
+                    .FirstOrDefault(element => !element.IsOffscreen && (match is null || match(element))),
+                static element => element is not null, wait, $"Recorder element '{description}' was not visible.")!;
+        AutomationElement FindPopup(string automationId) => FindInOverlay(conditions.ByAutomationId(automationId), automationId);
+        AutomationElement FindMenuItem(Predicate<AutomationElement> match, string description) =>
+            FindInOverlay(conditions.ByControlType(ControlType.MenuItem), description, match);
+        static void Click(AutomationElement element) => global::AppAutomation.FlaUI.Input.DesktopPointer.Click(element);
+        void ClickPopupItem(AutomationElement item)
+        {
+            // Use the ordinary popup gesture without reactivating the owner mid-click.
+            // Avalonia submenu items need not expose an Invoke pattern.
+            var bounds = item.BoundingRectangle;
+            if (bounds.IsEmpty) throw new InvalidOperationException($"Popup item '{item.Name}' has no bounds.");
+            var point = new System.Drawing.Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+            Mouse.MoveTo(point.X, point.Y);
+            if (automation.FromPoint(point).Properties.ProcessId.Value != processId
+                || Mouse.Position != point || item.IsOffscreen || !item.BoundingRectangle.Contains(point))
+                throw new InvalidOperationException($"The Recorder popup item '{item.Name}' no longer owns the click point.");
+
+            Mouse.Down(MouseButton.Left);
+            Mouse.Up(MouseButton.Left);
+        }
+
+        void OpenGenerateMenu()
+        {
+            var valueButton = FindElement(overlay, session, "RecorderGenerateValueButton");
+            UiWait.Until(() => valueButton.IsEnabled, static enabled => enabled, wait,
+                "The Value button did not become available after Recorder autosave.");
+            overlay.SetForeground();
+            Click(valueButton);
+            ClickPopupItem(FindMenuItem(static element => element.Name == "Generate value", "Generate value"));
+        }
+
+        void ApplyTo(string automationId)
+        {
+            app.SetForeground();
+            Click(FindElement(app, session, automationId));
+            var target = $"Target: {automationId}";
+            FindInOverlay(conditions.ByName(target), target);
+            overlay.SetForeground();
+            ClickPopupItem(FindInOverlay(conditions.ByName("Add").And(conditions.ByControlType(ControlType.Button)), "Add"));
+        }
+
+        OpenGenerateMenu();
+        ClickPopupItem(FindPopup("RecorderGenerateNumber"));
+        var zeroOnly = FindPopup("RecorderNumberZeroOnly");
+        ClickPopupItem(zeroOnly);
+        FindInOverlay(conditions.ByName("Example: 0"), "fixed-zero preview");
+        ClickPopupItem(zeroOnly);
+        FindPopup("RecorderNumberMode").AsComboBox().Select("By range");
+        FindPopup("RecorderNumberType").AsComboBox().Select("Decimal");
+        FindPopup("RecorderNumberFractionDigits").AsTextBox().Text = "5";
+        FindPopup("RecorderNumberMinimum").AsTextBox().Text = "0,00050";
+        FindPopup("RecorderNumberMaximum").AsTextBox().Text = "0,00055";
+        var chooseField = FindPopup("RecorderNumberChooseField").AsButton();
+        UiWait.Until(() => chooseField.IsEnabled, static enabled => enabled, wait, "Number settings were not accepted.");
+        chooseField.Invoke();
+        ApplyTo("MixCountSpinner");
+
+        const string spinnerStep = "Page.SetSpinnerValueExact(static page => page.MixCountSpinner, generatedNumber);";
+        const string reuseStep = "Page.EnterText(static page => page.MixInput, generatedNumber.ToString(\"F5\"";
+        WaitForRecorderPreviews(overlay, () => record is { Name: "Stop", IsEnabled: true },
+            previews => previews.Any(preview => preview.Text.Contains(spinnerStep, StringComparison.Ordinal)),
+            "Recorder did not write the generated decimal to the spinner.");
+
+        OpenGenerateMenu();
+        ClickPopupItem(FindMenuItem(static element => element.Name.StartsWith("generatedNumber (", StringComparison.Ordinal),
+            "generatedNumber"));
+        ApplyTo("MixInput");
+        WaitForRecorderPreviews(overlay, () => record is { Name: "Stop", IsEnabled: true },
+            previews => previews.Any(preview => preview.Text.Contains(reuseStep, StringComparison.Ordinal)),
+            "Recorder did not reuse the number in the text field.");
+        await AssertValues("Recording");
+
+        record.Invoke();
+        UiWait.Until(() => record.Name == "Record" && save.IsEnabled, static ready => ready, wait,
+            "Recorder did not stop and make Save available.");
+        save.Invoke();
+        var scenarioPath = await WaitForScenarioFileAsync(outputDirectory.FullPath, scenarioName);
+        var source = await File.ReadAllTextAsync(scenarioPath);
+        await Assert.That(Regex.Matches(source, @"\.CreateNumber\(").Count).IsEqualTo(1);
+        await Assert.That(source).Contains(spinnerStep);
+        await Assert.That(source).Contains(reuseStep);
+
+        page.SetSpinnerValue(static candidate => candidate.MixCountSpinner, 7);
+        page.EnterText(static candidate => candidate.MixInput, "before replay");
+        CompileSavedNumberScenario(source)(page);
+        await AssertValues("FlaUI replay");
+        app.SetForeground();
+        var spinner = FindElement(app, session, "MixCountSpinner");
+        var editor = spinner.FindFirstDescendant(conditions.ByControlType(ControlType.Edit)).AsTextBox();
+        editor.Focus();
+        editor.Text = string.Empty;
+        Keyboard.Type(VirtualKeyShort.RETURN);
+        UiWait.Until(
+            () => string.IsNullOrEmpty(editor.Text) && spinner.Patterns.RangeValue.Pattern.Value.Value == 0d,
+            static empty => empty, wait, "The spinner did not accept an empty value.");
+        await Assert.That(() => NumericDisplayValueReader.ReadSpinner(page.MixCountSpinner))
+            .Throws<InvalidOperationException>();
+        page.SetSpinnerValueExact(static candidate => candidate.MixCountSpinner, 0m);
+        await Assert.That(NumericDisplayValueReader.ReadSpinner(page.MixCountSpinner)).IsEqualTo(0d);
+
+        if (video is not null)
+        {
+            var result = await video.FinishAsync();
+            Console.WriteLine(result.VideoPath ?? $"Recorder video unavailable: {result.Error}");
+        }
+        app.Close();
+
+        async Task AssertValues(string phase)
+        {
+            var number = (decimal)NumericDisplayValueReader.ReadSpinner(page.MixCountSpinner);
+            var appliedText = page.MixInput.Text;
+            Console.WriteLine($"{phase}: spinner={number.ToString(CultureInfo.InvariantCulture)}; text={appliedText}");
+            await Assert.That(number is >= 0.00050m and <= 0.00055m).IsTrue();
+            await Assert.That(appliedText)
+                .IsEqualTo(number.ToString("F5", CultureInfo.CurrentCulture));
+        }
+    }
+
+    private static Action<MainWindowPage> CompileSavedNumberScenario(string source)
+    {
+        var method = CSharpSyntaxTree.ParseText(source).GetRoot().DescendantNodes()
+            .OfType<MethodDeclarationSyntax>()
+            .Single(candidate => candidate.Body?.ToString().Contains(".CreateNumber(", StringComparison.Ordinal) == true);
+        var wrapper = $$"""
+            using AppAutomation.Abstractions;
+            using DotnetDebug.AppAutomation.Authoring.Pages;
+
+            public static class RecordedNumberReplay
+            {
+                public static void Run(MainWindowPage Page) {{method.Body}}
+            }
+            """;
+        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+            .Split(Path.PathSeparator)
+            .Concat([typeof(MainWindowPage).Assembly.Location, typeof(ISpinnerControl).Assembly.Location])
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(static path => MetadataReference.CreateFromFile(path));
+        var compilation = CSharpCompilation.Create("RecordedNumberReplay",
+            [CSharpSyntaxTree.ParseText(wrapper)], references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var image = new MemoryStream();
+        var emitted = compilation.Emit(image);
+        if (!emitted.Success)
+            throw new InvalidOperationException("Saved Recorder scenario did not compile:" + Environment.NewLine
+                + string.Join(Environment.NewLine, emitted.Diagnostics));
+
+        return System.Reflection.Assembly.Load(image.ToArray()).GetType("RecordedNumberReplay")!.GetMethod("Run")!
+            .CreateDelegate<Action<MainWindowPage>>();
     }
 
     [Test]

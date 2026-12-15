@@ -327,6 +327,38 @@ internal sealed partial class RecorderStepFactory
             ? textBox.Text ?? string.Empty
             : RecorderNumericValueReader.ReadTextForReplay(textBox, capturedText);
 
+    internal StepCreationResult TryCreateGeneratedInputStep(Control input, RecorderGeneratedValueOption value, bool definesValue)
+    {
+        if (value.Kind == RecorderGeneratedValueKind.Number &&
+            (IsPresenterTimeSource(input) || MatchesGridEditValuePart(input)
+             || _gridCapture.ResolveCellEdit(input).Handled || TryCreateMultiItemSpinnerStep(input).IsConfigured))
+            return StepCreationResult.Unsupported("Choose a standalone text or numeric field for a generated number.");
+
+        if (input is TextBox { IsEffectivelyEnabled: true, IsReadOnly: false } textBox
+            && (value.Kind != RecorderGeneratedValueKind.Number || !RecorderNumericValueReader.HasNumericValueOwner(textBox)))
+            return TryCreateGeneratedTextEntryStep(textBox, value.PreviewValue, value, definesValue);
+
+        if (value.Kind != RecorderGeneratedValueKind.Number)
+            return StepCreationResult.Unsupported("Generated values can only be entered into an enabled writable text field.");
+        if (input is not NumericUpDown { IsEffectivelyEnabled: true, IsReadOnly: false } spinner)
+            return StepCreationResult.Unsupported("Select a writable text field or a supported numeric field for the generated number.");
+        if (value.NumberOptions is not { } options || value.NumberPreview is null)
+            return StepCreationResult.Unsupported("Choose valid settings for the generated number.");
+
+        var range = new RecordedNumberTargetRange(spinner.Minimum, spinner.Maximum);
+        if (RecorderGeneratedValueFormats.GetSpinnerCompatibilityError(options, range) is { } error)
+            return StepCreationResult.Unsupported(error);
+
+        var locator = _selectorResolver.Resolve(spinner, UiControlType.Spinner);
+        if (!locator.Success || locator.Control is not { ControlType: UiControlType.Spinner } control)
+            return StepCreationResult.Unsupported(locator.Message ?? "The numeric field has no supported spinner locator.");
+
+        return CreateStep(spinner, BindGeneratedValue(new RecordedStep(RecordedActionKind.SetSpinnerValue, control,
+            Warning: control.Warning, ValidationStatus: locator.ValidationStatus,
+            ValidationMessage: locator.ValidationMessage, CanPersist: locator.CanPersist)
+            { GeneratedNumberSpinnerRange = range }, value, definesValue), locator.Message);
+    }
+
     internal StepCreationResult TryCreateGeneratedTextEntryStep(
         TextBox textBox,
         string previewValue,
@@ -371,21 +403,28 @@ internal sealed partial class RecorderStepFactory
 
         return CreateStep(
             textBox,
-            new RecordedStep(
+            BindGeneratedValue(new RecordedStep(
                 RecordedActionKind.EnterText,
                 descriptor,
                 StringValue: previewValue,
                 Warning: descriptor.Warning,
                 ValidationStatus: locatorResult.ValidationStatus,
                 ValidationMessage: locatorResult.ValidationMessage,
-                CanPersist: locatorResult.CanPersist,
-                GeneratedValueId: generatedValue.GeneratedValueId,
-                GeneratedValueVariableName: generatedValue.VariableName,
-                GeneratedValueOrdinal: generatedValue.Ordinal,
-                DefinesGeneratedValue: definesGeneratedValue)
-            { GeneratedValueKind = generatedValue.Kind },
+                CanPersist: locatorResult.CanPersist), generatedValue, definesGeneratedValue),
             locatorResult.Message);
     }
+
+    private static RecordedStep BindGeneratedValue(RecordedStep step, RecorderGeneratedValueOption value, bool definesValue) =>
+        step with
+        {
+            GeneratedValueId = value.GeneratedValueId,
+            GeneratedValueVariableName = value.VariableName,
+            GeneratedValueOrdinal = value.Ordinal,
+            DefinesGeneratedValue = definesValue,
+            GeneratedValueKind = value.Kind,
+            GeneratedNumberOptions = definesValue ? value.NumberOptions : null,
+            GeneratedNumberPreview = definesValue ? value.NumberPreview : null
+        };
 
     internal StepCreationResult TryCreateCopiedTextEntryStep(
         TextBox textBox,
@@ -2610,16 +2649,16 @@ internal sealed partial class RecorderStepFactory
         }
 
         var candidate = CreateCandidate(snapshot);
-        if (candidate.ValueKind is not RecorderValueKind.Text and not RecorderValueKind.GridCellText)
+        if (!generatedValue.CanCompareTo(candidate.ValueKind))
         {
             return StepCreationResult.Unsupported(
-                $"Selected value is {candidate.ValueKind}, but generated value '{generatedValue.VariableName}' is text.");
+                $"Selected value is {candidate.ValueKind}, which is incompatible with generated value '{generatedValue.VariableName}'.");
         }
 
         if (comparisonKind is not RecorderComparisonKind.Equal and not RecorderComparisonKind.NotEqual)
         {
             return StepCreationResult.Unsupported(
-                $"Generated text values do not support the {comparisonKind} comparison.");
+                $"Generated values do not support the {comparisonKind} comparison.");
         }
 
         var step = CreateSemanticValueStep(

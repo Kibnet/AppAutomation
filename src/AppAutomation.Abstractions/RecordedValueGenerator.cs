@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -28,6 +29,23 @@ public static class RecordedValueGenerator
         var date = DateTimeOffset.UtcNow.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
         return new RecordedValueSeries($"{date}_{new string(identifier, 0, 4)}_{new string(identifier, 4, 6)}");
     }
+
+    /// <summary>Converts a decimal for a double-backed editor without losing its round-trip decimal value.</summary>
+    public static double ToExactDouble(decimal value)
+    {
+        var projected = double.Parse(value.ToString(CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture);
+        // The spinner's double-backed transport converts the received number back to decimal.
+        // A round-trip string can preserve more digits than that conversion does.
+        try
+        {
+            if ((decimal)projected == value) return projected;
+        }
+        catch (OverflowException)
+        {
+            // Report the same range error before any write for values that overflow on return.
+        }
+        throw new ArgumentOutOfRangeException(nameof(value), value, "The number cannot be represented without losing digits.");
+    }
 }
 
 /// <summary>
@@ -51,6 +69,16 @@ public sealed class RecordedValueSeries
         var date = _identifier[.._identifier.IndexOf('_')];
         var suffix = _identifier[(_identifier.LastIndexOf('_') + 1)..];
         return $"Recorded_{date}_{suffix}_{ordinal.ToString(CultureInfo.InvariantCulture)}";
+    }
+
+    /// <summary>Creates a decimal in the requested domain for a positive one-based ordinal.</summary>
+    public decimal CreateNumber(int ordinal, RecordedNumberOptions options)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(ordinal, 1);
+        var domain = RecordedNumberDomain.Create(options);
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{_identifier}:number"));
+        var offset = new BigInteger(hash, isUnsigned: true, isBigEndian: true);
+        return domain.At((offset + ordinal - 1) % domain.Count);
     }
 
     /// <summary>Creates a synthetic ten-digit INN with a valid check digit. Ordinals are limited to 100,000.</summary>

@@ -7,6 +7,10 @@ namespace AppAutomation.Recorder.Avalonia;
 /// <summary>Reads the numeric editor value while retaining the user's formatted input text.</summary>
 internal static class RecorderNumericValueReader
 {
+    internal static bool HasNumericValueOwner(TextBox input) =>
+        RecorderControlTree.EnumerateRelatedControls(input).Skip(1)
+            .Any(static owner => owner is NumericUpDown || TryReadNumericControlValue(owner, out _));
+
     internal static string ReadTextForReplay(TextBox input, string? capturedText)
     {
         var displayedText = input.Text ?? string.Empty;

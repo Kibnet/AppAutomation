@@ -935,15 +935,7 @@ internal class Spinner : AutomationElement
 
     public double Value
     {
-        get => Ui(() =>
-        {
-            return Control switch
-            {
-                global::Avalonia.Controls.NumericUpDown numericUpDown => decimal.ToDouble(numericUpDown.Value ?? 0),
-                global::Avalonia.Controls.TextBox textBox => ParseTextValue(textBox),
-                _ => throw new InvalidOperationException($"Control '{Control.GetType().Name}' is not a spinner.")
-            };
-        });
+        get => ReadAppliedValue() ?? 0d;
         set => Ui(() =>
         {
             switch (Control)
@@ -962,13 +954,13 @@ internal class Spinner : AutomationElement
         });
     }
 
-    private static double ParseTextValue(global::Avalonia.Controls.TextBox textBox)
+    internal double? ReadAppliedValue() => Ui<double?>(() => Control switch
     {
-        var text = textBox.Text ?? string.Empty;
-        return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
-            ? value
-            : 0;
-    }
+        global::Avalonia.Controls.NumericUpDown numericUpDown => (double?)numericUpDown.Value,
+        global::Avalonia.Controls.TextBox textBox => double.TryParse(textBox.Text, NumberStyles.Float,
+            CultureInfo.InvariantCulture, out var number) ? number : null,
+        _ => throw new InvalidOperationException($"Control '{Control.GetType().Name}' is not a spinner.")
+    });
 }
 
 internal class Tab : AutomationElement

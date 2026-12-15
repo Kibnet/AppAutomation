@@ -11,6 +11,9 @@ internal sealed record RecorderScenarioGraphValidationResult(
     IReadOnlyDictionary<Guid, string> StepErrors,
     string? Error)
 {
+    public IReadOnlyDictionary<Guid, RecordedNumberOptions> GeneratedNumbers { get; init; } =
+        new Dictionary<Guid, RecordedNumberOptions>();
+
     public static RecorderScenarioGraphValidationResult Failed(
         string error,
         IReadOnlyDictionary<Guid, string> checkpointVariables,
@@ -74,9 +77,11 @@ internal static class RecorderScenarioGraphValidator
         {
             var step = steps[index];
             if (!RecorderGeneratedValueFormats.TryGet(step.GeneratedValueKind, out _)
-                || step.GeneratedValueKind != RecorderGeneratedValueKind.Text && step.GeneratedValueId is null)
+                || step.GeneratedValueKind != RecorderGeneratedValueKind.Text && step.GeneratedValueId is null
+                || (step.GeneratedNumberOptions is not null || step.GeneratedNumberPreview is not null)
+                    && (!step.DefinesGeneratedValue || step.GeneratedValueKind != RecorderGeneratedValueKind.Number))
             {
-                stepErrors[step.StepId] = "A generated value format requires a supported generated text input.";
+                stepErrors[step.StepId] = "A generated value format requires a supported generated input.";
                 continue;
             }
             if (step.WaitForValue && step.ActionKind != RecordedActionKind.AssertValue)
@@ -152,7 +157,7 @@ internal static class RecorderScenarioGraphValidator
                 step,
                 index,
                 checkpointValueKinds,
-                generatedValueVariables,
+                generatedValueDefinitions,
                 copiedValueVariables,
                 rowValueSources);
             if (!rowReferenceValidation.IsValid)
@@ -193,7 +198,7 @@ internal static class RecorderScenarioGraphValidator
                 {
                     stepErrors[step.StepId] = generatedValueValidation.Error;
                 }
-                else if (step.DefinesGeneratedValue)
+                else if (step.DefinesGeneratedValue && step.GeneratedValueKind != RecorderGeneratedValueKind.Number)
                 {
                     rowValueSources.Add(
                         new RecorderGridRowValueReference(
@@ -293,7 +298,7 @@ internal static class RecorderScenarioGraphValidator
                 step,
                 index,
                 checkpointValueKinds,
-                generatedValueVariables);
+                generatedValueDefinitions);
             if (!assertionValidation.IsValid)
             {
                 stepErrors[step.StepId] = assertionValidation.Error;
@@ -304,7 +309,7 @@ internal static class RecorderScenarioGraphValidator
         var generatedValueSeriesVariable = generatedValueVariables.Count == 0
             ? null
             : RecorderNaming.EnsureUniqueName("recordedValues", reservedNames);
-        return stepErrors.Count == 0
+        var result = stepErrors.Count == 0
             ? RecorderScenarioGraphValidationResult.Valid(
                 checkpointVariables,
                 generatedValueVariables,
@@ -317,6 +322,12 @@ internal static class RecorderScenarioGraphValidator
                 copiedValueVariables,
                 generatedValueSeriesVariable,
                 stepErrors);
+        return result with
+        {
+            GeneratedNumbers = generatedValueDefinitions
+                .Where(static entry => entry.Value.GeneratedNumberOptions is not null)
+                .ToDictionary(static entry => entry.Key, static entry => entry.Value.GeneratedNumberOptions!)
+        };
 
         void RememberGroupAnchor(RecordedStep step)
         {
@@ -332,7 +343,7 @@ internal static class RecorderScenarioGraphValidator
         RecordedStep step,
         int index,
         IReadOnlyDictionary<Guid, RecorderValueKind> checkpointValueKinds,
-        IReadOnlyDictionary<Guid, string> generatedValueVariables,
+        IReadOnlyDictionary<Guid, RecordedStep> generatedValueDefinitions,
         IReadOnlyDictionary<Guid, string> copiedValueVariables,
         IReadOnlyDictionary<RecorderGridRowValueReference, RecordedStep> rowValueSources)
     {
@@ -366,7 +377,8 @@ internal static class RecorderScenarioGraphValidator
                         checkpointValueKinds.TryGetValue(reference.ValueId, out var valueKind)
                         && valueKind is RecorderValueKind.Text or RecorderValueKind.GridCellText,
                     RecorderGridRowValueSourceKind.GeneratedValue =>
-                        generatedValueVariables.ContainsKey(reference.ValueId),
+                        generatedValueDefinitions.TryGetValue(reference.ValueId, out var generated)
+                        && generated.GeneratedValueKind != RecorderGeneratedValueKind.Number,
                     RecorderGridRowValueSourceKind.CopiedValue =>
                         copiedValueVariables.ContainsKey(reference.ValueId),
                     _ => false
@@ -566,10 +578,12 @@ internal static class RecorderScenarioGraphValidator
         HashSet<int> ordinals,
         HashSet<string> reservedNames)
     {
-        if (step.ActionKind != RecordedActionKind.EnterText)
+        var isNumber = step.GeneratedValueKind == RecorderGeneratedValueKind.Number;
+        var spinnerTarget = step.ActionKind == RecordedActionKind.SetSpinnerValue && step.Control.ControlType == UiControlType.Spinner;
+        if (step.ActionKind != RecordedActionKind.EnterText && !(isNumber && spinnerTarget))
         {
             return RecorderGraphStepValidationResult.Invalid(
-                $"Generated value step {index + 1} must be an EnterText action.");
+                $"Generated value step {index + 1} does not have a supported input action.");
         }
 
         var generatedValueId = step.GeneratedValueId!.Value;
@@ -581,6 +595,15 @@ internal static class RecorderScenarioGraphValidator
 
         if (step.DefinesGeneratedValue)
         {
+            if (isNumber)
+            {
+                if (step.GeneratedNumberOptions is not { } options || step.GeneratedNumberPreview is null)
+                    return RecorderGraphStepValidationResult.Invalid($"Generated number step {index + 1} is missing settings or preview.");
+                try { options.Validate(); }
+                catch (ArgumentException error) { return RecorderGraphStepValidationResult.Invalid(error.Message); }
+                if (spinnerTarget && RecorderGeneratedValueFormats.GetSpinnerCompatibilityError(options, step.GeneratedNumberSpinnerRange) is { } spinnerError)
+                    return RecorderGraphStepValidationResult.Invalid(spinnerError);
+            }
             if (variables.ContainsKey(generatedValueId))
             {
                 return RecorderGraphStepValidationResult.Invalid(
@@ -613,10 +636,13 @@ internal static class RecorderScenarioGraphValidator
         if (!definitions.TryGetValue(generatedValueId, out var definition))
             return RecorderGraphStepValidationResult.Invalid(
                 $"Generated value step {index + 1} references a missing or later generated value '{generatedValueId}'.");
-        return step.GeneratedValueKind == definition.GeneratedValueKind
-            && (step.GeneratedValueOrdinal is null || step.GeneratedValueOrdinal == definition.GeneratedValueOrdinal)
-            ? RecorderGraphStepValidationResult.Valid
-            : RecorderGraphStepValidationResult.Invalid($"Generated value step {index + 1} does not match its definition's format or ordinal.");
+        if (step.GeneratedValueKind != definition.GeneratedValueKind
+            || step.GeneratedValueOrdinal is { } ordinal && ordinal != definition.GeneratedValueOrdinal)
+            return RecorderGraphStepValidationResult.Invalid($"Generated value step {index + 1} does not match its definition's format or ordinal.");
+        if (isNumber && spinnerTarget
+            && RecorderGeneratedValueFormats.GetSpinnerCompatibilityError(definition.GeneratedNumberOptions!, step.GeneratedNumberSpinnerRange) is { } reuseError)
+            return RecorderGraphStepValidationResult.Invalid(reuseError);
+        return RecorderGraphStepValidationResult.Valid;
     }
 
     private static RecorderGraphStepValidationResult ValidateCheckpoint(
@@ -709,7 +735,7 @@ internal static class RecorderScenarioGraphValidator
         RecordedStep step,
         int index,
         IReadOnlyDictionary<Guid, RecorderValueKind> checkpointValueKinds,
-        IReadOnlyDictionary<Guid, string> generatedValueVariables)
+        IReadOnlyDictionary<Guid, RecordedStep> generatedValueDefinitions)
     {
         if (step.ValueKind is not { } valueKind || step.ValueAccessorKind is null)
         {
@@ -777,7 +803,7 @@ internal static class RecorderScenarioGraphValidator
                 valueKind,
                 comparisonKind,
                 expectedGeneratedValueId,
-                generatedValueVariables)
+                generatedValueDefinitions)
             : RecorderGraphStepValidationResult.Valid;
     }
 
@@ -981,24 +1007,24 @@ internal static class RecorderScenarioGraphValidator
         RecorderValueKind actualKind,
         RecorderComparisonKind comparisonKind,
         Guid generatedValueId,
-        IReadOnlyDictionary<Guid, string> generatedValueVariables)
+        IReadOnlyDictionary<Guid, RecordedStep> generatedValueDefinitions)
     {
-        if (!generatedValueVariables.ContainsKey(generatedValueId))
+        if (!generatedValueDefinitions.TryGetValue(generatedValueId, out var definition))
         {
             return RecorderGraphStepValidationResult.Invalid(
                 $"Assertion step {index + 1} references a missing or later generated value '{generatedValueId}'.");
         }
 
-        if (actualKind is not RecorderValueKind.Text and not RecorderValueKind.GridCellText)
+        if (!RecorderGeneratedValueFormats.CanCompare(definition.GeneratedValueKind, definition.GeneratedNumberOptions, actualKind))
         {
             return RecorderGraphStepValidationResult.Invalid(
-                $"Assertion step {index + 1} compares {actualKind} with an incompatible generated text value.");
+                $"Assertion step {index + 1} compares {actualKind} with an incompatible generated value.");
         }
 
         return comparisonKind is RecorderComparisonKind.Equal or RecorderComparisonKind.NotEqual
             ? RecorderGraphStepValidationResult.Valid
             : RecorderGraphStepValidationResult.Invalid(
-                $"Assertion step {index + 1} cannot use {comparisonKind} with a generated text value.");
+                $"Assertion step {index + 1} cannot use {comparisonKind} with a generated value.");
     }
 
     private static RecorderGraphStepValidationResult ValidateCheckpointExpectation(

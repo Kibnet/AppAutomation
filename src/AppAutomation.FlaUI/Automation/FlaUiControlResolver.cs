@@ -3634,7 +3634,8 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
 
     }
 
-    private sealed class FlaUiSpinnerControl : FlaUiControlBase<Spinner>, ISpinnerControl, ISpinnerValueOperationControl
+    private sealed class FlaUiSpinnerControl : FlaUiControlBase<Spinner>,
+        ISpinnerControl, ISpinnerValueOperationControl, IAppliedSpinnerValueControl
     {
         public FlaUiSpinnerControl(Spinner inner) : base(inner)
         {
@@ -3645,6 +3646,26 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             get => TryRead(() => Inner.Value);
             set => SetValue(value, UiOperationTimeoutBudget.Start(UiOperationTimeoutBudget.EditorDefaultMilliseconds, "spinner"));
         }
+
+        public double? ReadAppliedValue() => TryRead<double?>(() =>
+        {
+            if (Inner.Patterns.RangeValue.PatternOrDefault is not { } range)
+            {
+                var text = Inner.Patterns.Value.PatternOrDefault?.Value.ValueOrDefault;
+                return NumericDisplayValueReader.TryParse(text, out var number, out _) ? number : null;
+            }
+
+            var value = range.Value.Value;
+            if (value == 0)
+            {
+                // Some nullable editors publish zero through RangeValue even while their input is empty.
+                var edit = Inner.FindFirstDescendant(static cf => cf.ByControlType(ControlType.Edit));
+                if (edit?.Patterns.Value.PatternOrDefault is { } input && string.IsNullOrWhiteSpace(input.Value.ValueOrDefault))
+                    return null;
+            }
+
+            return value;
+        });
 
         public void SetValue(double value, UiOperationTimeoutBudget budget)
         {

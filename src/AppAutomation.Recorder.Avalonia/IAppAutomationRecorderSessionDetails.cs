@@ -1,3 +1,4 @@
+using AppAutomation.Abstractions;
 using Avalonia.Controls;
 
 namespace AppAutomation.Recorder.Avalonia;
@@ -103,7 +104,10 @@ internal interface IRecorderGeneratedValueSessionDetails
     bool IsGeneratedValueTargetSelectionActive { get; }
 
     void BeginGeneratedValueTargetSelection(Guid? generatedValueId = null,
-        RecorderGeneratedValueKind kind = RecorderGeneratedValueKind.Text);
+        RecorderGeneratedValueKind kind = RecorderGeneratedValueKind.Text,
+        RecordedNumberOptions? numberOptions = null);
+
+    decimal PreviewGeneratedNumber(RecordedNumberOptions options);
 
     void CancelGeneratedValueTargetSelection();
 
@@ -173,7 +177,7 @@ internal sealed class RecorderNumericOperandTargetSelectedEventArgs(
 }
 
 internal sealed record RecorderGeneratedValueTargetSelection(
-    TextBox Input,
+    Control Input,
     RecorderGeneratedValueOption GeneratedValue,
     bool DefinesGeneratedValue,
     string ControlName);

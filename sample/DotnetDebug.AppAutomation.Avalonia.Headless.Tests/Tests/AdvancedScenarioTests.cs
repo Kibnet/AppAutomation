@@ -22,6 +22,21 @@ namespace DotnetDebug.AppAutomation.Avalonia.Headless.Tests.Tests;
 /// </remarks>
 public sealed class AdvancedScenarioTests
 {
+    [Test]
+    [NotInParallel("DesktopUi")]
+    public async Task GeneratedDecimalIsAppliedExactlyToTheSampleSpinner()
+    {
+        using var session = DesktopAppSession.Launch(DotnetDebugAppLaunchHost.CreateHeadlessLaunchOptions());
+        var page = new MainWindowPage(new HeadlessControlResolver(session.MainWindow));
+        var number = RecordedValueGenerator.Start().CreateNumber(1, RecordedNumberOptions.InRange(0.0005m, 0.0005m, 4));
+
+        page.SelectTabItem(static candidate => candidate.ControlMixTabItem)
+            .SetSpinnerValue(static candidate => candidate.MixCountSpinner, 0)
+            .SetSpinnerValueExact(static candidate => candidate.MixCountSpinner, number);
+
+        await Assert.That(page.MixCountSpinner.Value).IsEqualTo(0.0005d);
+    }
+
     // ============================================================================
     // DATA-DRIVEN TESTS: Using [Arguments] Attribute
     // ============================================================================

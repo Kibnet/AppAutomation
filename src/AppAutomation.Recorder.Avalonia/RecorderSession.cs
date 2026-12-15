@@ -88,7 +88,8 @@ internal sealed partial class RecorderSession :
     private IReadOnlyList<Control> _pendingTargetSelectionCandidates = Array.Empty<Control>();
     private Guid? _requestedGeneratedValueId;
     private RecorderGeneratedValueKind _requestedGeneratedValueKind;
-    private TextBox? _generatedValueTextApplication;
+    private RecordedNumberOptions? _requestedGeneratedNumberOptions;
+    private Control? _generatedValueApplication;
     private TextBox? _completedGeneratedValueInput;
     private string? _completedGeneratedValueText;
     private RecordedValueSeries? _recordingGeneratedValueSeries;
@@ -851,6 +852,9 @@ internal sealed partial class RecorderSession :
 
     private static string DescribeRecordedValue(RecordedStep step)
     {
+        if (step.GeneratedNumberPreview is { } preview && step.GeneratedNumberOptions is { } options)
+            return preview.ToString($"F{options.FractionDigits}", System.Globalization.CultureInfo.CurrentCulture);
+
         if (!string.IsNullOrWhiteSpace(step.NumericInputText))
         {
             return step.NumericInputText!;
@@ -985,6 +989,35 @@ internal sealed partial class RecorderSession :
             candidate = null!;
             graphSteps = [];
             return false;
+        }
+
+        if (preparedCandidate.DefinesGeneratedValue && preparedCandidate.GeneratedValueKind == RecorderGeneratedValueKind.Number)
+        {
+            if (preparedCandidate.GeneratedNumberOptions is not { } options || preparedCandidate.GeneratedValueOrdinal is not { } ordinal)
+            {
+                candidate = null!;
+                graphSteps = [];
+                error = "Choose valid settings for the generated number.";
+                return false;
+            }
+            try
+            {
+                var preview = options == source.GeneratedNumberOptions && source.GeneratedNumberPreview is { } recorded
+                    ? recorded : GenerateNumberPreview(ordinal, options);
+                preparedCandidate = preparedCandidate with
+                {
+                    GeneratedNumberPreview = preview,
+                    StringValue = preparedCandidate.ActionKind == RecordedActionKind.EnterText
+                        ? preview.ToString($"F{options.FractionDigits}", System.Globalization.CultureInfo.CurrentCulture) : null
+                };
+            }
+            catch (ArgumentException invalid)
+            {
+                candidate = null!;
+                graphSteps = [];
+                error = invalid.Message;
+                return false;
+            }
         }
 
         if (!TryValidateEditedVariableName(preparedCandidate, out error))
@@ -2890,6 +2923,7 @@ internal sealed partial class RecorderSession :
     {
         if (_state != RecorderSessionState.Recording
             || sender is not NumericUpDown spinner
+            || ReferenceEquals(sender, _generatedValueApplication)
             || !WasRecentlyTriggeredByUser(spinner)
             || !string.Equals(e.Property.Name, nameof(NumericUpDown.Value), StringComparison.Ordinal))
         {
@@ -3033,7 +3067,7 @@ internal sealed partial class RecorderSession :
             return;
         }
 
-        if (ReferenceEquals(sender, _generatedValueTextApplication))
+        if (ReferenceEquals(sender, _generatedValueApplication))
         {
             return;
         }
@@ -3728,7 +3762,7 @@ internal sealed partial class RecorderSession :
     }
 
     public void BeginGeneratedValueTargetSelection(Guid? generatedValueId = null,
-        RecorderGeneratedValueKind kind = RecorderGeneratedValueKind.Text)
+        RecorderGeneratedValueKind kind = RecorderGeneratedValueKind.Text, RecordedNumberOptions? numberOptions = null)
     {
         if (!RecorderGeneratedValueFormats.TryGet(kind, out _))
         {
@@ -3741,6 +3775,20 @@ internal sealed partial class RecorderSession :
             return;
         }
 
+        if (generatedValueId is null && kind == RecorderGeneratedValueKind.Number)
+        {
+            try
+            {
+                if (numberOptions is null) throw new ArgumentException("Choose the numeric generation settings first.");
+                numberOptions.Validate();
+            }
+            catch (ArgumentException error)
+            {
+                SetStatus(error.Message, RecorderValidationStatus.Invalid);
+                return;
+            }
+        }
+
         if (!BeginTargetSelection(RecorderTargetSelectionMode.GeneratedValue))
         {
             return;
@@ -3748,7 +3796,11 @@ internal sealed partial class RecorderSession :
 
         _requestedGeneratedValueId = generatedValueId;
         _requestedGeneratedValueKind = kind;
+        _requestedGeneratedNumberOptions = numberOptions;
     }
+
+    public decimal PreviewGeneratedNumber(RecordedNumberOptions options) =>
+        GenerateNumberPreview(checked(_lastGeneratedValueOrdinal + 1), options);
 
     public void CancelGeneratedValueTargetSelection()
     {
@@ -3794,59 +3846,74 @@ internal sealed partial class RecorderSession :
             return;
         }
 
-        if (!selection.Input.IsEffectivelyEnabled || selection.Input.IsReadOnly)
+        var (input, value, definesValue, _) = selection;
+        if (value.Kind == RecorderGeneratedValueKind.Number
+            && (definesValue
+                ? value.Ordinal <= _lastGeneratedValueOrdinal
+                : !_journal.Context.GeneratedValuesById.TryGetValue(value.GeneratedValueId, out var current)
+                    || current.NumberOptions != value.NumberOptions || current.NumberPreview != value.NumberPreview))
         {
-            SetStatus("Generated values can only be entered into an enabled writable text field.", RecorderValidationStatus.Invalid);
+            SetStatus("The generated value has changed. Choose it again before entering it.", RecorderValidationStatus.Invalid);
             return;
         }
 
-        var result = _stepFactory.TryCreateGeneratedTextEntryStep(
-            selection.Input,
-            selection.GeneratedValue.PreviewValue,
-            selection.GeneratedValue,
-            selection.DefinesGeneratedValue);
-        if (!result.Success || result.Step is null)
+        var result = _stepFactory.TryCreateGeneratedInputStep(input, value, definesValue);
+        if (!result.Success || result.Step is null || value.Kind == RecorderGeneratedValueKind.Number && !result.Step.CanPersist)
         {
-            AddStep(result, selection.Input, "GeneratedValue");
+            if (value.Kind == RecorderGeneratedValueKind.Number)
+                SetStatus(result.Message ?? "The generated number has no valid writable target.", RecorderValidationStatus.Invalid);
+            else
+                AddStep(result, input, "GeneratedValue");
             return;
         }
 
-        if (ReferenceEquals(_pendingTextBox, selection.Input))
+        if (input is NumericUpDown)
         {
-            DiscardPendingText();
+            DiscardPendingSpinnerIfRelated(input);
+            DiscardPendingTextIfRelated(input);
         }
+        else if (ReferenceEquals(_pendingTextBox, input)) DiscardPendingText();
 
+        bool applied;
         try
         {
-            _generatedValueTextApplication = selection.Input;
-            selection.Input.Text = selection.GeneratedValue.PreviewValue;
+            _generatedValueApplication = input;
+            if (input is NumericUpDown spinner)
+            {
+                spinner.SetCurrentValue(NumericUpDown.ValueProperty, value.NumberPreview);
+                applied = spinner.Value == value.NumberPreview;
+            }
+            else
+            {
+                var textBox = (TextBox)input;
+                if (value.Kind == RecorderGeneratedValueKind.Number)
+                    textBox.SetCurrentValue(TextBox.TextProperty, value.PreviewValue);
+                else
+                    textBox.Text = value.PreviewValue;
+                applied = string.Equals(textBox.Text, value.PreviewValue, StringComparison.Ordinal);
+            }
         }
         finally
         {
-            _generatedValueTextApplication = null;
+            _generatedValueApplication = null;
         }
 
-        if (!string.Equals(
-                selection.Input.Text,
-                selection.GeneratedValue.PreviewValue,
-                StringComparison.Ordinal))
+        if (!applied)
         {
-            SetStatus(
-                "The selected text field did not accept the generated value.",
-                RecorderValidationStatus.Invalid);
+            SetStatus("The selected field did not accept the generated value.", RecorderValidationStatus.Invalid);
             return;
         }
 
-        if (!AddStep(result, selection.Input, "GeneratedValue"))
+        if (!AddStep(result, input, "GeneratedValue"))
         {
             return;
         }
 
-        _completedGeneratedValueInput = selection.Input;
-        _completedGeneratedValueText = selection.GeneratedValue.PreviewValue;
-        if (selection.DefinesGeneratedValue)
+        _completedGeneratedValueInput = input as TextBox;
+        _completedGeneratedValueText = input is TextBox ? value.PreviewValue : null;
+        if (definesValue)
         {
-            _lastGeneratedValueOrdinal = Math.Max(_lastGeneratedValueOrdinal, selection.GeneratedValue.Ordinal);
+            _lastGeneratedValueOrdinal = Math.Max(_lastGeneratedValueOrdinal, value.Ordinal);
         }
     }
 
@@ -4060,6 +4127,7 @@ internal sealed partial class RecorderSession :
     {
         var requestedGeneratedValueId = _requestedGeneratedValueId;
         var requestedKind = _requestedGeneratedValueKind;
+        var numberOptions = _requestedGeneratedNumberOptions;
         CancelTargetSelectionCore(RecorderTargetSelectionMode.GeneratedValue);
 
         var existingValue = requestedGeneratedValueId is { } generatedValueId
@@ -4075,33 +4143,25 @@ internal sealed partial class RecorderSession :
         RecorderGeneratedValueOption generatedValue;
         try
         {
-            generatedValue = existingValue ?? CreateNextGeneratedValueOption(requestedKind);
+            generatedValue = existingValue ?? CreateNextGeneratedValueOption(requestedKind, numberOptions);
         }
         catch (Exception exception) when (exception is ArgumentOutOfRangeException or OverflowException)
         {
             SetStatus("The selected generated value format has exhausted its supported ordinals.", RecorderValidationStatus.Invalid);
             return;
         }
+        var isNumber = generatedValue.Kind == RecorderGeneratedValueKind.Number;
         var candidates = (visualCandidates ?? [target])
             .Prepend(target)
-            .OfType<TextBox>()
+            .Select(control => isNumber ? FindAncestorOrSelf<NumericUpDown>(control) ?? control : control)
+            .Where(control => control is TextBox || isNumber && control is NumericUpDown)
             .Distinct()
             .ToArray();
-        var resolved = new List<(TextBox Input, RecordedControlDescriptor Control)>();
+        var resolved = new List<(Control Input, RecordedControlDescriptor Control)>();
         string? firstFailure = null;
         foreach (var input in candidates)
         {
-            if (!input.IsEffectivelyEnabled || input.IsReadOnly)
-            {
-                firstFailure ??= "Generated values can only be entered into an enabled writable text field.";
-                continue;
-            }
-
-            var result = _stepFactory.TryCreateGeneratedTextEntryStep(
-                input,
-                generatedValue.PreviewValue,
-                generatedValue,
-                definesGeneratedValue);
+            var result = _stepFactory.TryCreateGeneratedInputStep(input, generatedValue, definesGeneratedValue);
             if (result.Success && result.Step is { } step)
             {
                 resolved.Add((input, step.Control));
@@ -4122,7 +4182,8 @@ internal sealed partial class RecorderSession :
         if (logicalTargets.Length == 0)
         {
             SetStatus(
-                firstFailure ?? "Select a writable text field for the generated value.",
+                firstFailure ?? (isNumber ? "Select a writable numeric or text field for the generated number."
+                    : "Select a writable text field for the generated value."),
                 RecorderValidationStatus.Invalid);
             return;
         }
@@ -4130,7 +4191,8 @@ internal sealed partial class RecorderSession :
         if (logicalTargets.Length > 1)
         {
             SetStatus(
-                "The selected point resolves to more than one writable text field.",
+                isNumber ? "The selected point resolves to more than one writable field."
+                    : "The selected point resolves to more than one writable text field.",
                 RecorderValidationStatus.Invalid);
             return;
         }
@@ -4200,7 +4262,7 @@ internal sealed partial class RecorderSession :
             previewValue);
     }
 
-    private RecorderGeneratedValueOption CreateNextGeneratedValueOption(RecorderGeneratedValueKind kind)
+    private RecorderGeneratedValueOption CreateNextGeneratedValueOption(RecorderGeneratedValueKind kind, RecordedNumberOptions? numberOptions)
     {
         var ordinal = checked(_lastGeneratedValueOrdinal + 1);
         var format = RecorderGeneratedValueFormats.Get(kind);
@@ -4208,13 +4270,24 @@ internal sealed partial class RecorderSession :
         var variableName = RecorderNaming.CreateGeneratedValueVariableName(
             kind == RecorderGeneratedValueKind.Text ? $"generatedValue{ordinal}" : format.VariableName,
             reservedNames);
+        if (kind == RecorderGeneratedValueKind.Number && numberOptions is not null)
+        {
+            var number = GenerateNumberPreview(ordinal, numberOptions);
+            return new RecorderGeneratedValueOption(Guid.NewGuid(), variableName, ordinal,
+                number.ToString($"F{numberOptions.FractionDigits}", System.Globalization.CultureInfo.CurrentCulture),
+                kind, numberOptions, number);
+        }
+
         _recordingGeneratedValueSeries ??= RecordedValueGenerator.Start();
         return new RecorderGeneratedValueOption(
             Guid.NewGuid(),
             variableName,
             ordinal,
-            format.Create(_recordingGeneratedValueSeries, ordinal), kind);
+            format.Create!(_recordingGeneratedValueSeries, ordinal), kind);
     }
+
+    private decimal GenerateNumberPreview(int ordinal, RecordedNumberOptions options) =>
+        (_recordingGeneratedValueSeries ??= RecordedValueGenerator.Start()).CreateNumber(ordinal, options);
 
     private static HashSet<string> CreateReservedScenarioVariableNames(
         RecorderScenarioGraphValidationResult graphValidation) =>
@@ -4333,6 +4406,7 @@ internal sealed partial class RecorderSession :
         {
             _requestedGeneratedValueId = null;
             _requestedGeneratedValueKind = RecorderGeneratedValueKind.Text;
+            _requestedGeneratedNumberOptions = null;
         }
 
         _pendingTargetSelectionControl = null;
@@ -6154,8 +6228,7 @@ internal sealed partial class RecorderSession :
             return $"{verb} {target} {comparison} {expected}";
         }
 
-        if (step.ActionKind == RecordedActionKind.EnterText
-            && step.GeneratedValueId is { } valueId)
+        if (step.GeneratedValueId is { } valueId)
         {
             context.GeneratedValuesById.TryGetValue(valueId, out var generatedValue);
             return step.DefinesGeneratedValue

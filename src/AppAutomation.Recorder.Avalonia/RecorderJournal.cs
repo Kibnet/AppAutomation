@@ -150,17 +150,19 @@ internal sealed class RecorderJournal
                 step.Control.ProposedPropertyName))
             .ToArray();
         var generatedValues = graphSteps
-            .Where(static step => step.ActionKind == RecordedActionKind.EnterText
-                && step.DefinesGeneratedValue
-                && step.GeneratedValueId is not null
+            .Where(step => step.DefinesGeneratedValue
+                && step.GeneratedValueId is { } id && graphValidation.GeneratedValueVariables.ContainsKey(id)
                 && step.GeneratedValueOrdinal is > 0)
             .Select(step => new RecorderGeneratedValueOption(
                 step.GeneratedValueId!.Value,
-                graphValidation.GeneratedValueVariables.TryGetValue(step.GeneratedValueId.Value, out var variableName)
-                    ? variableName
-                    : step.GeneratedValueVariableName ?? $"generatedValue{step.GeneratedValueOrdinal}",
+                graphValidation.GeneratedValueVariables[step.GeneratedValueId.Value],
                 step.GeneratedValueOrdinal!.Value,
-                step.StringValue ?? string.Empty, step.GeneratedValueKind))
+                step.GeneratedNumberPreview is { } number && step.GeneratedNumberOptions is { } options
+                    ? number.ToString($"F{options.FractionDigits}", System.Globalization.CultureInfo.CurrentCulture)
+                    : step.StringValue ?? string.Empty,
+                step.GeneratedValueKind,
+                step.GeneratedNumberOptions,
+                step.GeneratedNumberPreview))
             .ToArray();
         var copiedValues = graphSteps
             .Where(static step => step.ActionKind == RecordedActionKind.CaptureCopiedValue
