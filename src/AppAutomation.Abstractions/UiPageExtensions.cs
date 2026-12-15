@@ -1919,18 +1919,55 @@ public static partial class UiPageExtensions
         int timeoutMs = 5000)
         where TSelf : UiPage
     {
-        var listBox = Resolve(selector, page);
+        ArgumentNullException.ThrowIfNull(expectedText);
+        var budget = UiOperationTimeoutBudget.Start(timeoutMs, "list item wait");
+        IListBoxControl? listBox = null;
+        var observation = "No list item has been checked yet.";
+
+        bool ContainsExpectedItem()
+        {
+            try
+            {
+                _ = budget.Remaining;
+                listBox ??= Resolve(selector, page);
+                var found = listBox is IListBoxTextProbe probe
+                    ? probe.ContainsText(expectedText, budget)
+                    : listBox.Items.Any(item =>
+                    {
+                        _ = budget.Remaining;
+                        return (item.Text ?? item.Name ?? string.Empty).Contains(expectedText, StringComparison.Ordinal);
+                    });
+                _ = budget.Remaining;
+                observation = "The last list check did not find a matching item.";
+                return found;
+            }
+            catch (Exception exception) when (IsTransientListBoxReadFailure(exception))
+            {
+                observation = $"The last list check could not finish: {exception.Message}";
+                listBox = null;
+                return false;
+            }
+        }
+
         WaitUntil(
             page,
             selector,
-            () => listBox.Items.Any(item =>
-                (item.Text ?? item.Name ?? string.Empty).Contains(expectedText, StringComparison.Ordinal)),
+            ContainsExpectedItem,
             timeoutMs,
-            $"ListBox '{listBox.AutomationId}' did not contain expected item.",
+            $"ListBox '{TryGetPropertyName(selector) ?? "<list>"}' did not contain expected item.",
             expectedValue: $"Contains '{expectedText}'",
-            lastObservedValueFactory: () => $"Items: [{string.Join(", ", listBox.Items.Select(static item => item.Text ?? item.Name ?? string.Empty))}]");
+            lastObservedValueFactory: () => observation,
+            beforeWait: () => budget.Remaining);
         return page;
     }
+
+    private static bool IsTransientListBoxReadFailure(Exception exception) => exception switch
+    {
+        TimeoutException => true,
+        UiControlResolutionException failure => failure.IsTransient,
+        System.Runtime.InteropServices.COMException { HResult: unchecked((int)0x80040201) } => true, // UIA_E_ELEMENTNOTAVAILABLE
+        _ => exception.GetType().Name == "ElementNotAvailableException" || IsRetryableResolveFailure(exception)
+    };
 
     /// <summary>
     /// Waits until a control's Name property equals the expected text.

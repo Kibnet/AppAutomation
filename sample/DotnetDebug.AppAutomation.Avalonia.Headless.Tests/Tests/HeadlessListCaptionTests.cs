@@ -22,6 +22,58 @@ namespace DotnetDebug.AppAutomation.Avalonia.Headless.Tests.Tests.UIAutomationTe
 public sealed class HeadlessListCaptionTests
 {
     [Test]
+    [Arguments(0)]
+    [Arguments(21)]
+    [Arguments(-1)]
+    public async Task ListBoxWaitStopsAtTheFirstDisplayedMatchingNotification(int targetIndex)
+    {
+        const string listId = "NotificationHistory";
+        using var session = DesktopAppSession.Launch(new HeadlessAppLaunchOptions
+        {
+            CreateMainWindow = () =>
+            {
+                var list = new ListBox();
+                AutomationProperties.SetAutomationId(list, listId);
+                global::DotnetDebug.Avalonia.ListBoxWaitFixture.Populate(list, targetIndex);
+                return new Window { Width = 380, Height = 250, Content = list };
+            }
+        });
+        var (list, panel) = HeadlessRuntime.Dispatch(() =>
+        {
+            var window = session.MainWindow;
+            window.Show();
+            var list = (ListBox)window.Content!;
+            return (list, Measure(list, window));
+        });
+        if (targetIndex >= 0)
+            await Assert.That(HeadlessRuntime.Dispatch(() => list.ContainerFromIndex(targetIndex) is not null))
+                .IsEqualTo(targetIndex == 0);
+
+        var page = new HistoryPage(new HeadlessControlResolver(session.MainWindow), listId);
+        const string target = global::DotnetDebug.Avalonia.ListBoxWaitFixture.ExpectedMessage;
+        if (targetIndex >= 0)
+        {
+            page.WaitUntilListBoxContains(static candidate => candidate.History, target, timeoutMs: 3000);
+            var revealed = HeadlessRuntime.Dispatch(() => panel.RevealedIndexes.ToArray());
+            if (targetIndex == 0) await Assert.That(revealed).IsEmpty();
+            else
+            {
+                await Assert.That(revealed).IsNotEmpty();
+                await Assert.That(revealed.Max()).IsLessThanOrEqualTo(targetIndex);
+            }
+        }
+        else
+        {
+            var failure = Assert.Throws<UiOperationException>(() =>
+                page.WaitUntilListBoxContains(static candidate => candidate.History, target, timeoutMs: 1400));
+            await Assert.That(failure.Message).Contains(target);
+            await Assert.That(HeadlessRuntime.Dispatch(() => panel.RevealedIndexes.DefaultIfEmpty(-1).Max())).IsGreaterThan(5);
+        }
+
+        await Assert.That(HeadlessRuntime.Dispatch(() => list.SelectedIndex)).IsEqualTo(-1);
+    }
+
+    [Test]
     [Arguments(6, "Unique")]
     [Arguments(76, "Unique")]
     [Arguments(76, "InitiallyClosed")]
@@ -238,6 +290,11 @@ public sealed class HeadlessListCaptionTests
     private sealed class SearchPage(IUiControlResolver resolver, string inputId) : UiPage(resolver)
     {
         public ISearchPickerControl Search => Resolve<ISearchPickerControl>(new(nameof(Search), UiControlType.SearchPicker, inputId));
+    }
+
+    private sealed class HistoryPage(IUiControlResolver resolver, string listId) : UiPage(resolver)
+    {
+        public IListBoxControl History => Resolve<IListBoxControl>(new(nameof(History), UiControlType.ListBox, listId));
     }
 
     private sealed class MeasuredPanel : VirtualizingStackPanel

@@ -19,6 +19,81 @@ namespace DotnetDebug.AppAutomation.FlaUI.Tests.Tests.UIAutomationTests;
 public sealed class FlaUiControlResolverTests
 {
     [Test]
+    [Arguments(0, 0)]
+    [Arguments(21, 0)]
+    [Arguments(4, 24)]
+    [Arguments(-1, 0)]
+    public async Task ListBoxTextProbeSearchesViewportsWithoutReadingPastAMatch(int targetIndex, int startIndex)
+    {
+        const int viewportSize = 6;
+        var count = global::DotnetDebug.Avalonia.ListBoxWaitFixture.WarningCount + (targetIndex >= 0 ? 1 : 0);
+        var reads = new List<int>();
+        var position = (double)startIndex;
+        var scrollLookups = 0;
+        var found = FlaUiListBoxTextSearch.Contains(
+            () => Enumerable.Range((int)position, viewportSize).Any(index =>
+            {
+                reads.Add(index);
+                return index == targetIndex;
+            }),
+            () =>
+            {
+                scrollLookups++;
+                return new FlaUiMultiSelectScroll(() => position, 0, count - viewportSize, 0.001, 3, 0, value => position = value);
+            },
+            static () => { });
+
+        await Assert.That(found).IsEqualTo(targetIndex >= 0);
+        if (targetIndex >= 0)
+            await Assert.That(reads[^1]).IsEqualTo(targetIndex);
+        else
+            await Assert.That(reads.Distinct().Count()).IsEqualTo(count);
+        await Assert.That(scrollLookups).IsEqualTo(targetIndex == 0 ? 0 : 1);
+    }
+
+    [Test]
+    [Arguments(0)]
+    [Arguments(21)]
+    [Arguments(-1)]
+    [NotInParallel("DesktopUi")]
+    public async Task ListBoxWaitFindsLiveNotificationsWithoutSelectingAnItem(int targetIndex)
+    {
+        DesktopUiAvailabilityGuard.SkipIfUnavailable();
+        var defaults = DotnetDebugAppLaunchHost.CreateDesktopLaunchOptions(buildBeforeLaunch: false);
+        using var session = DesktopAppSession.Launch(new DesktopAppLaunchOptions
+        {
+            ExecutablePath = defaults.ExecutablePath,
+            WorkingDirectory = defaults.WorkingDirectory,
+            Arguments = defaults.Arguments,
+            DisposeCallback = defaults.DisposeCallback,
+            MainWindowTimeout = defaults.MainWindowTimeout,
+            PollInterval = defaults.PollInterval,
+            WindowPlacement = defaults.WindowPlacement,
+            EnvironmentVariables = new Dictionary<string, string?>(defaults.EnvironmentVariables, StringComparer.Ordinal)
+            {
+                [global::DotnetDebug.Avalonia.ListBoxWaitFixture.EnvironmentVariable] = targetIndex.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            }
+        });
+        var page = MainWindowFlaUiPageFactory.Create(session);
+        var history = session.MainWindow.FindFirstDescendant(session.ConditionFactory.ByAutomationId("HistoryList")).AsListBox();
+        const string target = global::DotnetDebug.Avalonia.ListBoxWaitFixture.ExpectedMessage;
+        var initialMessage = session.ConditionFactory.ByName($"Result: {target}");
+        if (targetIndex >= 0)
+            await Assert.That(history.FindFirstDescendant(initialMessage) is { IsOffscreen: false }).IsEqualTo(targetIndex == 0);
+
+        if (targetIndex >= 0)
+            page.WaitUntilListBoxContains(static candidate => candidate.HistoryList, target, timeoutMs: 6000);
+        else
+        {
+            var failure = Assert.Throws<UiOperationException>(() =>
+                page.WaitUntilListBoxContains(static candidate => candidate.HistoryList, target, timeoutMs: 3000));
+            await Assert.That(failure.Message).Contains(target);
+        }
+
+        await Assert.That(((ISelectableListBoxControl)page.HistoryList).SelectedItemText).IsNull();
+    }
+
+    [Test]
     [NotInParallel("DesktopUi")]
     public async Task EnterTextFocusesTheInputBeforeSettingItsValue()
     {

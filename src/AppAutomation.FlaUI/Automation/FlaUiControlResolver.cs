@@ -1302,7 +1302,8 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         public string Text => TryRead(() => Inner.Text) ?? ReadAutomationElementVisibleText(Inner) ?? string.Empty;
     }
 
-    private sealed class FlaUiListBoxControl : FlaUiControlBase<ListBox>, IExactSelectableListBoxControl, ITimedSelectableListBoxControl, IReadableTextControl
+    private sealed class FlaUiListBoxControl : FlaUiControlBase<ListBox>,
+        IExactSelectableListBoxControl, ITimedSelectableListBoxControl, IReadableTextControl, IListBoxTextProbe
     {
         private readonly Func<AutomationElement?>? _resolveCurrentList;
 
@@ -1313,6 +1314,50 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
 
         public IReadOnlyList<IListBoxItem> Items =>
             ReadItems();
+
+        public bool ContainsText(string expectedText, UiOperationTimeoutBudget budget)
+        {
+            var list = ResolveCurrentList() ?? throw new UiControlResolutionException(
+                UiControlResolutionFailure.Detached, "The list disappeared before its captions could be checked.");
+            var conditions = list.Automation.ConditionFactory;
+            var text = conditions.ByControlType(ControlType.Text);
+            var item = conditions.ByControlType(ControlType.ListItem).Or(conditions.ByControlType(ControlType.DataItem));
+            void Check() => _ = budget.Remaining;
+            bool Matches(string? caption) => !string.IsNullOrWhiteSpace(caption)
+                && caption.Contains(expectedText, StringComparison.Ordinal);
+            bool MatchesItem(AutomationElement? candidate)
+            {
+                Check();
+                if (candidate is null) return false;
+                if (Matches(ReadAutomationElementText(candidate))) return true;
+                if (candidate.ControlType is not (ControlType.ListItem or ControlType.DataItem)) return false;
+
+                // A row's Name can describe a severity/icon instead of its displayed message.
+                foreach (var child in candidate.FindAllDescendants(text))
+                {
+                    Check();
+                    if (Matches(child.Name)) return true;
+                }
+                return false;
+            }
+            bool MatchesAtCurrentPosition()
+            {
+                Check();
+                var direct = TryRead(() => list.AsListBox().Items) ?? [];
+                if (direct.Any(MatchesItem)) return true;
+                foreach (var candidate in list.FindAllDescendants(item.Or(text)))
+                {
+                    Check();
+                    if (!direct.Contains(candidate) && !HasListItemAncestor(candidate, list) && MatchesItem(candidate))
+                        return true;
+                }
+                return false;
+            }
+
+            return FlaUiListBoxTextSearch.Contains(MatchesAtCurrentPosition,
+                () => FlaUiMultiSelectItemsControl.FindMultiSelectScroll(list, FindAutomationDescendants(list),
+                    check: Check, includeAncestors: false), Check);
+        }
 
         public string Text
         {
@@ -2148,9 +2193,40 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                 ?? ReadAutomationElementText(item);
         }
 
-        private static FlaUiMultiSelectScroll? FindMultiSelectScroll(AutomationElement root, AutomationElement[] descendants)
+        
+        private bool TryReadCompleteVisibleSelection(
+            IReadOnlyCollection<MultiSelectCheckBox> visible,
+            out string[] selectedTexts)
         {
-            if (FindVerticalScrollPattern(root, descendants) is { } source)
+            selectedTexts = [];
+            if (!Inner.Patterns.Selection.IsSupported
+                || !Inner.Patterns.Selection.Pattern.CanSelectMultiple.ValueOrDefault)
+            {
+                return false;
+            }
+
+            var selected = TryRead(() => Inner.Patterns.Selection.Pattern.Selection.Value);
+            if (selected is null)
+            {
+                return false;
+            }
+
+            selectedTexts = selected.Select(ReadAutomationElementText)
+                .Select(static text => text?.Trim() ?? string.Empty)
+                .ToArray();
+            return selectedTexts.All(static text => !string.IsNullOrWhiteSpace(text))
+                && selectedTexts.OrderBy(text => text, StringComparer.OrdinalIgnoreCase).SequenceEqual(
+                    visible.Where(item => item.Control.IsChecked == true).Select(item => item.Text)
+                        .OrderBy(text => text, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase)
+                && FlaUiMultiSelectItemProjections.CanUseVisibleSelection(
+                    [], visible.Select(static item => item.Text).ToArray(), selectedTexts);
+        }
+
+        internal static FlaUiMultiSelectScroll? FindMultiSelectScroll(AutomationElement root, AutomationElement[] descendants,
+            Action? check = null, bool includeAncestors = true)
+        {
+            check?.Invoke();
+            if (FindVerticalScrollPattern(root, descendants, includeAncestors) is { } source)
             {
                 var (viewport, scroll) = source;
                 var viewSize = scroll.VerticalViewSize.ValueOrDefault;
@@ -2160,10 +2236,11 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                 var step = viewSize is > 0 and < 100 ? 50 * viewSize / (100 - viewSize) : 0;
                 return new(() => scroll.VerticalScrollPercent.Value, 0, 100, 0.001, step, pixelsPerPercent,
                     position => scroll.SetScrollPercent(-1, position),
-                    amount => scroll.Scroll(ScrollAmount.NoAmount, amount));
+                    amount => scroll.Scroll(ScrollAmount.NoAmount, amount), check);
             }
 
-            if (FindVerticalScrollBarRange(root, descendants) is not { } range)
+            check?.Invoke();
+            if (FindVerticalScrollBarRange(root, descendants, includeAncestors) is not { } range)
                 return null;
             var minimum = range.Minimum.ValueOrDefault;
             var maximum = range.Maximum.ValueOrDefault;
@@ -2175,13 +2252,14 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             var rangeStep = largeChange > 0 && double.IsFinite(largeChange) ? Math.Clamp(smallChange, largeChange / 2, largeChange)
                 : smallChange > 0 ? smallChange : (maximum - minimum) / FlaUiMultiSelectScroll.MaxScrollSteps;
             return new(() => range.Value.Value, minimum, maximum, Math.Min(0.001, rangeStep / 100),
-                rangeStep, 0, range.SetValue);
+                rangeStep, 0, range.SetValue, check: check);
         }
 
         private static (AutomationElement Viewport, IScrollPattern Pattern)? FindVerticalScrollPattern(
-            AutomationElement root, AutomationElement[] descendants)
+            AutomationElement root, AutomationElement[] descendants, bool includeAncestors)
         {
-            foreach (var candidate in descendants.Prepend(root).Concat(EnumerateLocalScrollAncestors(root)))
+            foreach (var candidate in descendants.Prepend(root)
+                         .Concat(includeAncestors ? EnumerateLocalScrollAncestors(root) : []))
             {
                 if (candidate.Patterns.Scroll.PatternOrDefault is { } scroll && scroll.VerticallyScrollable.ValueOrDefault)
                     return (candidate, scroll);
@@ -2189,7 +2267,8 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             return null;
         }
 
-        private static IRangeValuePattern? FindVerticalScrollBarRange(AutomationElement root, AutomationElement[] descendants)
+        private static IRangeValuePattern? FindVerticalScrollBarRange(
+            AutomationElement root, AutomationElement[] descendants, bool includeAncestors)
         {
             if (root.ControlType == ControlType.ScrollBar && IsVerticalScrollBar(root))
             {
@@ -2215,7 +2294,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                 return descendantRange;
             }
 
-            foreach (var ancestor in EnumerateLocalScrollAncestors(root))
+            foreach (var ancestor in includeAncestors ? EnumerateLocalScrollAncestors(root) : [])
             {
                 var ancestorRange = FindAutomationDescendants(ancestor)
                     .Where(static candidate => candidate.ControlType == ControlType.ScrollBar)

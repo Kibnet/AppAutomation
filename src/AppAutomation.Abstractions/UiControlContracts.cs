@@ -143,6 +143,11 @@ public interface IListBoxControl : IUiControl
     IReadOnlyList<IListBoxItem> Items { get; }
 }
 
+internal interface IListBoxTextProbe
+{
+    bool ContainsText(string expectedText, UiOperationTimeoutBudget budget);
+}
+
 /// <summary>
 /// Represents a list box control that supports interactive item selection.
 /// </summary>

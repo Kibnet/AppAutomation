@@ -1252,7 +1252,8 @@ public sealed partial class HeadlessControlResolver : IUiControlResolver, IUiArt
         public string Text => Inner.Text ?? Name;
     }
 
-    private sealed class HeadlessListBoxControl : HeadlessControlBase<ListBox>, IExactSelectableListBoxControl, ITimedSelectableListBoxControl
+    private sealed class HeadlessListBoxControl : HeadlessControlBase<ListBox>,
+        IExactSelectableListBoxControl, ITimedSelectableListBoxControl, IListBoxTextProbe
     {
         private readonly HeadlessListBoxItems _items;
 
@@ -1262,6 +1263,9 @@ public sealed partial class HeadlessControlResolver : IUiControlResolver, IUiArt
         }
 
         public IReadOnlyList<IListBoxItem> Items => _items;
+
+        public bool ContainsText(string expectedText, UiOperationTimeoutBudget budget) =>
+            Inner.ContainsText(expectedText, budget);
 
         public string? SelectedItemText => Inner.SelectedItemText;
 

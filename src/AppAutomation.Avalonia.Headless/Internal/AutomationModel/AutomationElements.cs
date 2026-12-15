@@ -469,6 +469,9 @@ internal class ListBox : AutomationElement
     public ListBoxItem[] Items => Ui(() => ListItemCaptionReader.ReadListSnapshot(Native, snapshot =>
         Enumerable.Range(0, Native.Items.Count).Select(index => new ListBoxItem(snapshot.ReadCaption(index))).ToArray()));
 
+    internal bool ContainsText(string expectedText, UiOperationTimeoutBudget budget) =>
+        Ui(() => ListItemCaptionReader.ContainsCaption(Native, expectedText, budget));
+
     public string? SelectedItemText => Ui(() => ListItemCaptionReader.ReadSnapshot(Native, read =>
         Native.SelectedIndex < 0 ? null : read(Native.SelectedIndex)));
 
