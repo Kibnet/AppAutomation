@@ -289,12 +289,14 @@ internal sealed class InteractiveScenarioSelectionFixture : IDisposable
     private readonly TaskCompletionSource<RecorderSaveResult> _saveCompletion = new(
         TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private InteractiveScenarioSelectionFixture(string projectDirectory, string? scenarioClassName)
+    private InteractiveScenarioSelectionFixture(string projectDirectory, string? scenarioClassName,
+        Action<AppAutomationRecorderOptions>? configure)
     {
         var options = RecorderScenarioDestinationProject.CreateInteractiveOptions(
             projectDirectory,
             scenarioName: "RecordedSmoke",
             scenarioClassName: scenarioClassName);
+        configure?.Invoke(options);
         Session = new RecorderSession(
             RecorderTestWindow.CreateStub(),
             options,
@@ -309,9 +311,10 @@ internal sealed class InteractiveScenarioSelectionFixture : IDisposable
 
     public IRecorderScenarioSelectionDetails Selection { get; }
 
-    public static InteractiveScenarioSelectionFixture Create(string projectDirectory, string? scenarioClassName = null)
+    public static InteractiveScenarioSelectionFixture Create(string projectDirectory, string? scenarioClassName = null,
+        Action<AppAutomationRecorderOptions>? configure = null)
     {
-        return new InteractiveScenarioSelectionFixture(projectDirectory, scenarioClassName);
+        return new InteractiveScenarioSelectionFixture(projectDirectory, scenarioClassName, configure);
     }
 
     public async Task WaitForScanAsync()

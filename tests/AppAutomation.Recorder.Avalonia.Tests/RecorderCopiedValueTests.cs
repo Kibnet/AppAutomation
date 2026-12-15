@@ -1,5 +1,6 @@
 using AppAutomation.Abstractions;
 using AppAutomation.Recorder.Avalonia.CodeGeneration;
+using AppAutomation.Recorder.Avalonia.SourceScanning;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -9,6 +10,30 @@ namespace AppAutomation.Recorder.Avalonia.Tests;
 [NotInParallel]
 public sealed class RecorderCopiedValueTests
 {
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ValueSourceUsesConfiguredNameButNotCapturedDisplayTextAsLocator(bool configured)
+    {
+        const string capturedText = "old-record-52754";
+        var locator = configured ? "FixedSourceName" : capturedText;
+        var input = new TextBox { Text = capturedText };
+        AutomationProperties.SetName(input, locator);
+        var root = new StackPanel { Children = { input } };
+        var options = new AppAutomationRecorderOptions { AllowNameLocators = true };
+        if (configured)
+            options.ControlHints.Add(new RecorderControlHint(locator, RecorderActionHint.None,
+                UiControlType.TextBox, UiLocatorKind.Name, FallbackToName: true));
+        var resolved = new RecorderSelectorResolver(options, () => root).Resolve(input, UiControlType.TextBox);
+        await Assert.That(resolved.Success).IsTrue();
+        var step = CopiedValueDefinition(locator, Guid.NewGuid()) with { Control = resolved.Control!, StringValue = capturedText };
+        var graph = RecorderScenarioGraphValidator.Validate([step]);
+        await Assert.That(graph.Success).IsEqualTo(configured);
+        var preview = new AuthoringCodeGenerator(new AuthoringProjectScanner(), logger: null).GeneratePreview(step);
+        await Assert.That(preview).DoesNotContain(capturedText);
+        if (configured) await Assert.That(preview).Contains("Page.FixedSourceName.Text");
+    }
+
     [Test]
     public async Task CopiedValue_IsRecordedStandaloneAndReusedAsLocalVariableForPaste()
     {
@@ -344,9 +369,11 @@ public sealed class RecorderCopiedValueTests
     [Test]
     public async Task Save_CopiedValueGraphGeneratesCompilableAsyncScenario()
     {
+        var scenarioSource = RecorderScenarioDestinationSources.CompilableScenario;
         using var project = RecorderScenarioDestinationProject.Create(
             RecorderScenarioDestinationSources.CompilableMainWindowPage,
-            RecorderScenarioDestinationSources.CompilableScenario);
+            scenarioSource with { Content = scenarioSource.Content.Replace("private MainWindowPage Page => null!;",
+                "public MainWindowPage Page { get; set; } = null!;", StringComparison.Ordinal) });
         var context = project.CreateSaveContext("Copy value flow", "copy-value-draft");
         var copiedValueId = Guid.NewGuid();
         var steps = new[]
@@ -373,7 +400,6 @@ public sealed class RecorderCopiedValueTests
             out var autosaveError);
         var save = await project.SaveAsync(context, steps);
         var source = await File.ReadAllTextAsync(save.ScenarioFilePath!);
-        var compileErrors = RecorderGeneratedSourceCompiler.Compile(project.RootPath);
 
         using (Assert.Multiple())
         {
@@ -392,7 +418,66 @@ public sealed class RecorderCopiedValueTests
                 "await Page.PasteTextFromClipboardAsync(static page => page.TargetValue, copiedSourceValue);");
             await Assert.That(source).Contains(
                 "Page.EnterSearch(static page => page.TableSearch, copiedSourceValue);");
-            await Assert.That(compileErrors).IsEmpty();
+        }
+
+        const string playbackText = "New search result";
+        var runtime = new CopiedValueReplayRuntime(playbackText);
+        var playback = RecorderGeneratedSourceCompiler.LoadReplayProject(project.RootPath);
+        var page = Activator.CreateInstance(playback.GetType("Sample.Authoring.Pages.MainWindowPage")!, runtime);
+        var scenarioType = playback.GetType("Sample.Authoring.Tests.Scenarios`2")!
+            .MakeGenericType(typeof(MemoryStream), typeof(object));
+        var scenario = Activator.CreateInstance(scenarioType);
+        scenarioType.GetProperty("Page")!.SetValue(scenario, page);
+        var method = scenarioType.GetMethods().Single(candidate => candidate.Name.StartsWith("CopyValueFlow_", StringComparison.Ordinal));
+        await (Task)method.Invoke(scenario, null)!;
+        await Assert.That(runtime.Clipboard).IsEqualTo(playbackText);
+        await Assert.That(runtime.PastedText).IsEqualTo(playbackText);
+        await Assert.That(runtime.SearchText).IsEqualTo(playbackText);
+    }
+
+    private sealed class CopiedValueReplayRuntime(string sourceText) : IUiControlResolver, IUiClipboardRuntime
+    {
+        private readonly ReplayField _source = new("SourceValue") { Text = sourceText };
+        private readonly ReplayField _target = new("TargetValue");
+        private readonly ReplayField _search = new("TableSearch");
+        public UiRuntimeCapabilities Capabilities => new("copy-value-replay") { SupportsClipboardText = true };
+        public string Clipboard { get; private set; } = string.Empty;
+        public string PastedText => _target.Text;
+        public string SearchText => _search.Text;
+        public Task SetTextAsync(string text, CancellationToken cancellationToken = default)
+        {
+            Clipboard = text;
+            _target.ReadClipboard = () => Clipboard;
+            return Task.CompletedTask;
+        }
+
+        public TControl Resolve<TControl>(UiControlDefinition definition) where TControl : class => (TControl)(object)(definition.LocatorValue switch
+        {
+            "SourceValue" => _source,
+            "TargetValue" => _target,
+            "TableSearch" => _search,
+            _ => throw new InvalidOperationException($"Unexpected locator '{definition.LocatorValue}'.")
+        });
+
+        private sealed class ReplayField(string id) : IClipboardPasteTarget, ISearchControl
+        {
+            public string AutomationId => id;
+            public string Name => id;
+            public bool IsEnabled => true;
+            public string Text { get; set; } = string.Empty;
+            public IReadOnlyList<string> HistoryItems => [];
+            public bool IsHistoryOpen => false;
+            public Func<string>? ReadClipboard { get; set; }
+            public void Enter(string value) => Text = value;
+            public void EnterSearch(string value) => Enter(value);
+            public void ClearSearch() => Text = string.Empty;
+            public void OpenHistory() => throw new NotSupportedException();
+            public void ApplySearchFromHistory(string value) => throw new NotSupportedException();
+            public Task PasteFromClipboardAsync(int timeoutMs, CancellationToken cancellationToken = default)
+            {
+                Text = ReadClipboard!();
+                return Task.CompletedTask;
+            }
         }
     }
 

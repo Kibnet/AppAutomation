@@ -317,14 +317,23 @@ internal static class RecorderStatementEmitter
             _ => $"// Unsupported recorded action '{step.ActionKind}'."
         };
 
-        if (gridTargets?.Find(step) is { } target && ReferenceEquals(target.Definition, step))
+        if (gridTargets?.Find(step) is { } target && ReferenceEquals(target.Definition, step)
+            && !(step.ActionKind == RecordedActionKind.CaptureCheckpoint && step.GridRowSourceMode == RecorderGridRowSourceMode.CurrentTableRow))
         {
-            var capture = target.IsHeader
-                ? $"GridHeaderKeyReader.CaptureFirst(Page.{propertyName}, new[] {{ {string.Join(", ", step.GridHeader!.Path.Select(part => $"\"{EscapeString(part.Name)}\""))} }})"
-                : $"GridRowKeyReader.CaptureFirst(Page.{propertyName}"
-                    + (target.ExcludedRows is { Count: > 0 }
-                        ? $", excludingRows: new[] {{ {string.Join(", ", target.ExcludedRows)} }})"
-                        : ")");
+            var excluded = FormatGridExclusions(target.ExcludedTargets);
+            string capture;
+            if (target.IsHeader)
+            {
+                var fields = $"new[] {{ {string.Join(", ", step.GridHeader!.Path.Select(part => $"\"{EscapeString(part.Name)}\""))} }}";
+                capture = target.GroupPosition is { } group
+                    ? $"GridHeaderKeyReader.Capture(Page.{propertyName}, {fields}, {group.Position}, {group.Count}"
+                        + (excluded is null ? ")" : $", distinctFrom: {excluded})")
+                    : $"GridHeaderKeyReader.CaptureFirst(Page.{propertyName}, {fields})";
+            }
+            else
+            {
+                capture = FormatGridRowCapture(propertyName, target.RowPosition, excluded);
+            }
             statement = $"var {target.Name} = {capture};{Environment.NewLine}{statement}";
         }
 
@@ -369,7 +378,10 @@ internal static class RecorderStatementEmitter
             var rowVariable = FormatGridRowAnchorName(checkpointId, rowVariables);
             var keyedStep = step with { GridRowAnchorCheckpointId = checkpointId };
             var keyedExpression = GenerateValueExpression(keyedStep, propertyName, rowVariables, spinnerKeyVariables);
-            return $"var {rowVariable} = GridRowKeyReader.Capture(Page.{propertyName}, {position});"
+            var target = rowVariables.Targets?.Find(step);
+            var capture = target is not null && !ReferenceEquals(target.Definition, step) ? target.Name
+                : FormatGridRowCapture(propertyName, position, FormatGridExclusions(target?.ExcludedTargets));
+            return $"var {rowVariable} = {capture};"
                 + Environment.NewLine
                 + $"var {variableName} = {keyedExpression};";
         }
@@ -1074,6 +1086,14 @@ internal static class RecorderStatementEmitter
         variables.RowAnchors.TryGetValue(checkpointId, out var name)
             ? name
             : throw new InvalidOperationException($"Grid row checkpoint '{checkpointId}' has no generated variable name.");
+
+    private static string? FormatGridExclusions(IReadOnlyList<string>? items) =>
+        items is { Count: > 0 } ? $"new[] {{ {string.Join(", ", items)} }}" : null;
+
+    private static string FormatGridRowCapture(string propertyName, int? position, string? excluded) =>
+        position is int index
+            ? $"GridRowKeyReader.Capture(Page.{propertyName}, {index}" + (excluded is null ? ")" : $", distinctFrom: {excluded})")
+            : $"GridRowKeyReader.CaptureFirst(Page.{propertyName}" + (excluded is null ? ")" : $", excludingRows: {excluded})");
 
     private static string FormatGridSelectedRows(RecordedStep step, GridRowVariableNames variables)
     {

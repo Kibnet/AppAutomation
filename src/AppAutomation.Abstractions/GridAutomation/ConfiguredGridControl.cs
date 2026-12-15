@@ -113,13 +113,21 @@ internal class ConfiguredGridControl :
     }
 
     public GridHeaderSelector CaptureFirstGroup(IReadOnlyList<string> fields, int timeoutMs = 5000,
-        GridHeaderContextDefinition? context = null)
+        GridHeaderContextDefinition? context = null) => CaptureGroup(fields, timeoutMs, context,
+            static (headers, path, budget, metadata) => headers.CaptureFirstGroup(path, budget, metadata));
+
+    public GridHeaderSelector CaptureGroupAt(IReadOnlyList<string> fields, int position, int expectedCount,
+        int timeoutMs = 5000, GridHeaderContextDefinition? context = null) => CaptureGroup(fields, timeoutMs, context,
+            (headers, path, budget, metadata) => headers.CaptureGroupAt(path, position, expectedCount, budget, metadata));
+
+    private GridHeaderSelector CaptureGroup(IReadOnlyList<string> fields, int timeoutMs, GridHeaderContextDefinition? context,
+        Func<IGridHeaderValueControl, IReadOnlyList<string>, int, GridHeaderContextDefinition?, GridHeaderSelector> capture)
     {
         ArgumentNullException.ThrowIfNull(fields);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(timeoutMs);
         var sourceFields = fields.Select(field => Definition.FindColumn(field)?.SourceFieldName ?? field).ToArray();
         var captured = Inner is IGridHeaderValueControl headers
-            ? headers.CaptureFirstGroup(sourceFields, timeoutMs, context ?? Definition.HeaderContext)
+            ? capture(headers, sourceFields, timeoutMs, context ?? Definition.HeaderContext)
             : throw new NotSupportedException($"Grid '{AutomationId}' does not expose group metadata.");
         if (captured.Kind != GridHeaderKind.Group
             || !captured.Path.Select(static part => part.Name).SequenceEqual(sourceFields, StringComparer.Ordinal))

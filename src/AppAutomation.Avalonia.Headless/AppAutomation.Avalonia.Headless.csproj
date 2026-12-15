@@ -18,6 +18,7 @@
   <ItemGroup>
     <Compile Include="..\Shared\Avalonia\NamedItemSurfacePeers.cs" Link="Automation\NamedItemSurfacePeers.cs" />
     <Compile Include="..\Shared\Avalonia\GridSortVisualScope.cs" Link="Automation\GridSortVisualScope.cs" />
+    <Compile Include="..\Shared\Avalonia\GridHeaderViewport.cs" Link="Automation\GridHeaderViewport.cs" />
     <ProjectReference Include="..\AppAutomation.Abstractions\AppAutomation.Abstractions.csproj" />
     <ProjectReference Include="..\AppAutomation.Session.Contracts\AppAutomation.Session.Contracts.csproj" />
   </ItemGroup>

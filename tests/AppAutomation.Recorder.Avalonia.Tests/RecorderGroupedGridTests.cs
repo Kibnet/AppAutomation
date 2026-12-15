@@ -17,6 +17,115 @@ namespace AppAutomation.Recorder.Avalonia.Tests;
 public sealed class RecorderGroupedGridTests
 {
     [Test]
+    [Arguments("CaptureCheckpoint")]
+    [Arguments("CaptureCopiedValue")]
+    [Arguments("CopyGridCell")]
+    public async Task ValueCaptureRejectsUnboundRecordedRowKey(string actionName)
+    {
+        var action = Enum.Parse<RecordedActionKind>(actionName);
+        var grid = new RecordedControlDescriptor("ObservedGrid", UiControlType.Grid, "ObservedGrid",
+            UiLocatorKind.AutomationId, false, typeof(GridHost).FullName!, null);
+        var step = new RecordedStep(action, grid, StepId: Guid.NewGuid(),
+            ValueKind: RecorderValueKind.GridCellText, ValueAccessorKind: RecorderValueAccessorKind.GridCellText,
+            CheckpointId: action == RecordedActionKind.CaptureCheckpoint ? Guid.NewGuid() : null,
+            CopiedValueId: action == RecordedActionKind.CaptureCopiedValue ? Guid.NewGuid() : null)
+        {
+            GridRowConditions = [new("Id", "old-record-52754")], GridTargetColumnName = "Value"
+        };
+
+        var graph = RecorderScenarioGraphValidator.Validate([step]);
+        var preview = new AuthoringCodeGenerator(new AuthoringProjectScanner(), logger: null).GeneratePreview(step);
+        await Assert.That(graph.Success).IsFalse().Because(preview);
+        await Assert.That(preview).DoesNotContain("old-record-52754");
+    }
+
+    [Test]
+    public async Task ValueCaptureKeepsAnIntentionalConditionAndReadsTheOtherKeyPartDynamically()
+    {
+        var label = new RecordedControlDescriptor("OrderNumber", UiControlType.TextBox, "OrderNumber",
+            UiLocatorKind.AutomationId, false, typeof(TextBox).FullName!, null);
+        var grid = label with { ProposedPropertyName = "OrdersGrid", LocatorValue = "OrdersGrid", ControlType = UiControlType.Grid };
+        var number = new RecordedStep(RecordedActionKind.CaptureCheckpoint, label, StepId: Guid.NewGuid(),
+            CheckpointId: Guid.NewGuid(), CheckpointVariableName: "orderNumber", StringValue: "old-order",
+            ValueKind: RecorderValueKind.Text, ValueAccessorKind: RecorderValueAccessorKind.Text);
+        var fixedPart = new RecordedGridRowCondition("Kind", "Sale") { IsFixedValue = true };
+        var variablePart = new RecordedGridRowCondition("Number", "old-order")
+        { ValueReference = new(RecorderGridRowValueSourceKind.Checkpoint, number.CheckpointId!.Value) };
+        var copy = new RecordedStep(RecordedActionKind.CaptureCopiedValue, grid, StepId: Guid.NewGuid(),
+            CopiedValueId: Guid.NewGuid(), ValueKind: RecorderValueKind.GridCellText, ValueAccessorKind: RecorderValueAccessorKind.GridCellText)
+        {
+            GridRowConditions = [fixedPart, variablePart], GridTargetColumnName = "Value", CanCaptureGridRowKey = true
+        };
+        var preview = new AuthoringCodeGenerator(new AuthoringProjectScanner(), logger: null).GeneratePreview([number, copy]);
+        await Assert.That(preview).Contains("ByCell(\"Kind\", \"Sale\").AndCell(\"Number\", orderNumber)");
+        await Assert.That(preview).DoesNotContain("old-order");
+        await Assert.That(RecorderScenarioGraphValidator.Validate([number, copy with
+        {
+            GridRowConditions = [fixedPart with { IsFixedValue = false }, variablePart]
+        }]).Success).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CaptureAtCurrentPositionDoesNotReuseAnAnyRowCopy(bool captureCopy)
+    {
+        var grid = new RecordedControlDescriptor("ObservedGrid", UiControlType.Grid, "ObservedGrid",
+            UiLocatorKind.AutomationId, false, typeof(GridHost).FullName!, null);
+        var firstCopy = new RecordedStep(RecordedActionKind.CaptureCopiedValue, grid, StepId: Guid.NewGuid(),
+            CopiedValueId: Guid.NewGuid(), ValueKind: RecorderValueKind.GridCellText, ValueAccessorKind: RecorderValueAccessorKind.GridCellText)
+        {
+            GridRowConditions = [new("Id", "recorded-object")], GridTargetColumnName = "Value", CanCaptureGridRowKey = true,
+            GridRowSourceMode = RecorderGridRowSourceMode.AnyAvailableRow
+        };
+        var positional = firstCopy with
+        {
+            ActionKind = captureCopy ? RecordedActionKind.CaptureCopiedValue : RecordedActionKind.CaptureCheckpoint,
+            StepId = Guid.NewGuid(), CopiedValueId = captureCopy ? Guid.NewGuid() : null, CheckpointId = captureCopy ? null : Guid.NewGuid(),
+            GridRowSourceMode = RecorderGridRowSourceMode.CurrentTableRow, GridCapturedRowPosition = 9
+        };
+        var preview = new AuthoringCodeGenerator(new AuthoringProjectScanner(), logger: null).GeneratePreview([firstCopy, positional]);
+        await Assert.That(preview).Contains("GridRowKeyReader.CaptureFirst(Page.ObservedGrid)");
+        await Assert.That(preview).Contains("GridRowKeyReader.Capture(Page.ObservedGrid, 9)");
+        await Assert.That(preview).DoesNotContain("recorded-object");
+    }
+
+    [Test]
+    public Task DifferentGroupsWithTheSameFieldUseDifferentRelativeAddresses() => OnUI(async () =>
+    {
+        var root = Host();
+        var first = Group("Customer", "recorded-a", 0, "Контрагент: recorded-a");
+        var second = Group("Customer", "recorded-b", 0, "Контрагент: recorded-b");
+        root.Children.Add(first);
+        root.Children.Add(second);
+        Arrange(root);
+        using var session = Session(root);
+        var details = (IRecorderCheckpointSessionDetails)session;
+        RecorderCheckTargetSelection? selected = null;
+        session.CheckTargetSelected += (_, e) => selected = e.Selection;
+        session.Start();
+        foreach (var header in new[] { first, second })
+        {
+            session.BeginCheckTargetSelection();
+            session.SelectCheckTargetForTesting((Control)header.Child!);
+            details.CaptureCheckpoint(selected!, "customer");
+        }
+
+        var preview = session.ExportPreview();
+        await Assert.That(session.PersistableStepCount).IsEqualTo(2).Because(preview);
+        await Assert.That(preview).Contains("GridHeaderKeyReader.Capture(Page.ObservedGrid, new[] { \"Customer\" }, 0, 2)");
+        await Assert.That(preview).Contains("GridHeaderKeyReader.Capture(Page.ObservedGrid, new[] { \"Customer\" }, 1, 2");
+        await Assert.That(preview).DoesNotContain("recorded-");
+
+        var factory = new RecorderStepFactory(new AppAutomationRecorderOptions(), () => root);
+        var legacy = factory.TryCreateCheckpointStep(selected!.ValueSnapshot, "oldCustomer").Step! with { GridGroupPosition = null };
+        await Assert.That(RecorderScenarioGraphValidator.ValidateForRecovery([legacy]).Success).IsTrue();
+        var legacyPreview = new AuthoringCodeGenerator(new AuthoringProjectScanner(), logger: null).GeneratePreview(legacy);
+        await Assert.That(legacyPreview).Contains("not proven from the start");
+        await Assert.That(legacyPreview).DoesNotContain("GridHeaderKeyReader.Capture");
+    });
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task ObjectKeyConsumerBootstrapCompilesWithAndWithoutRecorderDependency(bool recorderEnabled)
@@ -92,6 +201,7 @@ public sealed class RecorderGroupedGridTests
         await Assert.That(laterCapture >= 0).IsTrue().Because(preview);
         var earlierCode = preview[..laterCapture];
         var laterCode = preview[laterCapture..];
+        await Assert.That(earlierCode).Contains("GridRowKeyReader.Capture(Page.ObservedGrid, 0, distinctFrom: new[] { gridRow1 })");
         await Assert.That(earlierCode).Contains("ReadCellNumber(Page.ObservedGrid, gridRow2, \"Value\")");
         await Assert.That(earlierCode).Contains("[gridRow2]");
         await Assert.That(earlierCode).DoesNotContain("gridRow3");
@@ -382,10 +492,11 @@ public sealed class RecorderGroupedGridTests
         var address = selection.ValueSnapshot!.Prototype.GridHeader;
         await Assert.That(address).IsEqualTo(GridHeaderSelector.Group("Customer", "Second").ThenGroup("Order", "42"));
         ((IRecorderCheckpointSessionDetails)session).CaptureCurrentValueAssertion(selection);
-        await Assert.That(session.ExportPreview()).Contains("GridHeaderKeyReader.CaptureFirst");
+        const string captureSecond = "GridHeaderKeyReader.Capture(Page.ObservedGrid, new[] { \"Customer\", \"Order\" }, 1, 2)";
+        await Assert.That(session.ExportPreview()).Contains(captureSecond);
         await Assert.That(session.ExportPreview()).DoesNotContain("GridHeaderSelector.Group(");
         ((IRecorderCheckpointSessionDetails)session).CaptureCheckpoint(selection, "orderNumber");
-        await Assert.That(session.ExportPreview()).Contains("GridHeaderKeyReader.CaptureFirst");
+        await Assert.That(session.ExportPreview()).Contains(captureSecond);
         await Assert.That(session.ExportPreview()).DoesNotContain("\"Second\"");
 
         root.Children.Clear();
@@ -404,7 +515,7 @@ public sealed class RecorderGroupedGridTests
         await Assert.That(clipboard).IsEqualTo("Номер заказа: 42");
         await Assert.That(session.ExportPreview()).Contains("ReadHeaderText");
         await Assert.That(session.ExportPreview()).DoesNotContain("ReadCellText");
-        await Assert.That(session.ExportPreview().Split("GridHeaderKeyReader.CaptureFirst").Length - 1).IsEqualTo(1);
+        await Assert.That(session.ExportPreview().Split("GridHeaderKeyReader.Capture(").Length - 1).IsEqualTo(1);
         await Assert.That(session.ExportPreview()).DoesNotContain("\"42\"");
 
         var headerStep = selection.ValueSnapshot!.Prototype with
@@ -565,6 +676,7 @@ public sealed class RecorderGroupedGridTests
         var rows = Enumerable.Range(0, 11).Select(i => new Row(i.ToString(), value)).ToArray();
         var root = Host();
         root.ItemsSource = rows;
+        root.CollectionView = rows;
         var column = new Column("Value", "Значение");
         var input = new TextBox
         {
@@ -572,7 +684,8 @@ public sealed class RecorderGroupedGridTests
             IsReadOnly = true,
             DataContext = new Cell(rows[8], column, value)
         };
-        root.Children.Add(input);
+        var rowOwner = new Border { Height = 40, DataContext = rows[8], Child = input };
+        root.Children.Add(rowOwner);
         Arrange(root);
         var valueColumn = GridColumnDefinition.Map("Value").FromField("Value").AsValue(kind);
         if (kind == GridCellValueKind.DateTime) valueColumn = valueColumn.FormatWith("dd.MM.yyyy HH:mm", "ru-RU");
@@ -596,7 +709,7 @@ public sealed class RecorderGroupedGridTests
         var firstStep = factory.TryCreateAssertionStep(selection.ValueSnapshot, RecorderAssertionMode.Auto).Step!;
         var details = (IRecorderCheckpointSessionDetails)session;
         RecordedStep? dateTimeReferenceAssertion = null;
-        await Assert.That(selection.ValueSnapshot.Prototype.GridCapturedRowPosition).IsNull();
+        await Assert.That(selection.ValueSnapshot.Prototype.GridCapturedRowPosition).IsEqualTo(8);
         details.CaptureCheckpoint(selection, "cellCheckpoint");
         var checkpointPreview = session.ExportPreview();
         if (kind == GridCellValueKind.DateTime)
@@ -611,7 +724,7 @@ public sealed class RecorderGroupedGridTests
             details.CapturePresenceAssertion(selection, expectEmpty: false);
             await Assert.That(session.ExportPreview()).Contains(".IsNotNull()");
         }
-        await Assert.That(checkpointPreview).Contains("GridRowKeyReader.CaptureFirst(Page.ObservedGrid)");
+        await Assert.That(checkpointPreview).Contains("GridRowKeyReader.Capture(Page.ObservedGrid, 8)");
         await Assert.That(checkpointPreview).DoesNotContain("GridRowSelector.ByCell");
         var checkpointStep = factory.TryCreateCheckpointStep(selection.ValueSnapshot, "cellCheckpoint").Step!;
         if (dateTimeReferenceAssertion is not null)
@@ -627,7 +740,7 @@ public sealed class RecorderGroupedGridTests
         string? clipboard = null;
         await session.CommitCopiedValueAsync(copy!, (text, _) => { clipboard = text; return Task.CompletedTask; });
         var copyPreview = session.ExportPreview();
-        await Assert.That(copyPreview).Contains("GridRowKeyReader.CaptureFirst(Page.ObservedGrid)");
+        await Assert.That(copyPreview).Contains("GridRowKeyReader.Capture(Page.ObservedGrid, 8)");
         await Assert.That(copyPreview).DoesNotContain("GridRowSelector.ByCell");
         var copyStep = factory.TryCreateCopiedValueStep(copy.TargetSelection.ValueSnapshot, copy.CopiedValue).Step!;
         await Assert.That(clipboard).IsEqualTo(display);
@@ -640,6 +753,7 @@ public sealed class RecorderGroupedGridTests
         await Assert.That(firstCheck).Contains("await Assert.That(GridValueReader.ReadCell");
 
         // A different captured row needs its own runtime address, not another recorded key.
+        rowOwner.DataContext = rows[9];
         input.DataContext = new Cell(rows[9], column, value);
         session.BeginCheckTargetSelection();
         session.SelectCheckTargetForTesting(input);
@@ -655,6 +769,7 @@ public sealed class RecorderGroupedGridTests
         await Assert.That(copy.CopiedValue.PreviewValue).IsEqualTo(display);
         await session.CommitCopiedValueAsync(copy!, (text, _) => { clipboard = text; return Task.CompletedTask; });
         await Assert.That(clipboard).IsEqualTo(display);
+        await Assert.That(session.ExportPreview()).Contains("GridRowKeyReader.Capture(Page.ObservedGrid, 9)");
         await Assert.That(input.Text).IsEqualTo(display);
         await Assert.That(root.ItemsSource[8].Value).IsEqualTo(value);
         await Assert.That(session.ExportPreview()).Contains("ReadCellText");
@@ -665,7 +780,8 @@ public sealed class RecorderGroupedGridTests
         var generator = new AuthoringCodeGenerator(new AuthoringProjectScanner(), logger: null);
         var combined = generator.GeneratePreview(steps);
         await Assert.That(combined).DoesNotContain("GridRowSelector.ByCell");
-        await Assert.That(combined.Split("GridRowKeyReader.CaptureFirst").Length - 1).IsEqualTo(2);
+        await Assert.That(combined.Split("GridRowKeyReader.Capture(").Length - 1).IsEqualTo(1);
+        await Assert.That(combined.Split("GridRowKeyReader.CaptureFirst").Length - 1).IsEqualTo(1);
         using var project = RecorderScenarioDestinationProject.Create(
             RecorderScenarioDestinationSources.CompilableMainWindowPage, RecorderScenarioDestinationSources.CompilableScenario);
         var saved = await project.SaveAsync(project.CreateSaveContext("Cell checks", "cell-checks"), steps);
@@ -679,10 +795,12 @@ public sealed class RecorderGroupedGridTests
     });
 
     [Test]
-    public Task ConfiguredGridValueResolverUsesRuntimeKeysForAllReadActions() => OnUI(async () =>
+    [Arguments(false)]
+    [Arguments(true)]
+    public Task ConfiguredGridValueResolverUsesRuntimeKeysForAllReadActions(bool explicitFixedKey) => OnUI(async () =>
     {
         var root = Host();
-        const string recordedKey = "c637ffe8-540b-44fb-821a-059fcf6aef13";
+        var recordedKey = explicitFixedKey ? "PermanentSlot" : "c637ffe8-540b-44fb-821a-059fcf6aef13";
         root.ItemsSource = [new Row(recordedKey, "Product")];
         var input = new TextBox { Text = "Product", IsReadOnly = true };
         root.Children.Add(input);
@@ -695,7 +813,7 @@ public sealed class RecorderGroupedGridTests
                 "ObservedGrid", UiControlType.Grid, RecorderValueKind.Text, RecorderValueAccessorKind.GridCellValue)
             {
                 StringValue = "Product",
-                GridContext = new([new("Id", recordedKey)], "Value")
+                GridContext = new([new("Id", recordedKey) { IsFixedValue = explicitFixedKey }], "Value")
             })
             : RecorderSemanticValueResolution.NotHandled);
         using var session = Session(root, definition, resolver);
@@ -718,7 +836,23 @@ public sealed class RecorderGroupedGridTests
                 session.CopiedValueTargetSelected += (_, e) => copied = e.Selection;
                 session.BeginCopiedValueTargetSelection();
                 session.SelectCopiedValueTargetForTesting(input);
-                await session.CommitCopiedValueAsync(copied!, (_, _) => Task.CompletedTask);
+                string? clipboard = null;
+                await session.CommitCopiedValueAsync(copied!, (text, _) => { clipboard = text; return Task.CompletedTask; });
+                await Assert.That(clipboard).IsEqualTo(explicitFixedKey ? "Product" : null);
+            }
+            if (explicitFixedKey)
+            {
+                await Assert.That(session.PersistableStepCount).IsEqualTo(1);
+                await Assert.That(session.ExportPreview()).Contains("GridRowSelector.ByCell(\"Id\", \"PermanentSlot\")");
+                continue;
+            }
+            if (action is RecordedActionKind.CaptureCheckpoint or RecordedActionKind.CaptureCopiedValue)
+            {
+                await Assert.That(session.ExportPreview()).DoesNotContain("GridRowKeyReader.CaptureFirst");
+                var editor = (IRecorderStepEditingSessionDetails)session;
+                await Assert.That(editor.TryCreateStepEditDraft(session.StepJournal.Single().StepId, out var draft, out _)).IsTrue();
+                var edited = editor.ApplyStepEdit(draft! with { GridRowSourceMode = RecorderGridRowSourceMode.AnyAvailableRow });
+                await Assert.That(edited.Success).IsTrue().Because(edited.Message);
             }
             await Assert.That(session.ExportPreview()).DoesNotContain(recordedKey);
             await Assert.That(session.ExportPreview()).Contains("GridRowKeyReader.CaptureFirst(Page.ObservedGrid)");
@@ -758,7 +892,9 @@ public sealed class RecorderGroupedGridTests
     });
 
     [Test]
-    public async Task EveryRegisteredRowCommandReusesDistinctRuntimeTargets()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task EveryRegisteredRowCommandReusesDistinctRuntimeTargets(bool selectBeforeCapture)
     {
         var grid = new RecordedControlDescriptor("ObservedGrid", UiControlType.Grid, "ObservedGrid", UiLocatorKind.AutomationId, false, typeof(GridHost).FullName!, null);
         const string firstKey = "recorded-row-one";
@@ -771,7 +907,8 @@ public sealed class RecorderGroupedGridTests
             GridTargetColumnName = column
         };
         var product = Address(new(RecordedActionKind.CaptureCheckpoint, grid, ValueKind: RecorderValueKind.Text,
-            ValueAccessorKind: RecorderValueAccessorKind.GridCellValue, CheckpointId: Guid.NewGuid(), CheckpointVariableName: "productCheckpoint"), firstKey, "MarketProductName");
+            ValueAccessorKind: RecorderValueAccessorKind.GridCellValue, CheckpointId: Guid.NewGuid(), CheckpointVariableName: "productCheckpoint"), firstKey, "MarketProductName")
+            with { GridRowSourceMode = RecorderGridRowSourceMode.AnyAvailableRow };
         var quantity = Address(product with
         {
             CheckpointId = Guid.NewGuid(),
@@ -779,27 +916,34 @@ public sealed class RecorderGroupedGridTests
             ValueKind = RecorderValueKind.Number,
             DoubleValue = 1000
         }, firstKey, "RequiredVolume");
-        var steps = new List<RecordedStep> { product, quantity };
-        foreach (var action in new[]
+        var copySecond = Address(new(RecordedActionKind.CopyGridCell, grid), secondKey, "ShippedVolume")
+            with { GridRowSourceMode = RecorderGridRowSourceMode.AnyAvailableRow };
+        List<RecordedStep> steps = selectBeforeCapture
+            ? [Address(new(RecordedActionKind.SelectGridRow, grid), firstKey), copySecond]
+            : [product, quantity, copySecond];
+        if (!selectBeforeCapture)
         {
-            RecordedActionKind.SelectGridRow, RecordedActionKind.OpenGridRow, RecordedActionKind.SelectGridCellComboItem,
-            RecordedActionKind.EditGridCellNumber, RecordedActionKind.EditGridCellText, RecordedActionKind.EditGridCellDate,
-            RecordedActionKind.EditGridCellTime, RecordedActionKind.EditGridCellColor, RecordedActionKind.SetGridCellChecked,
-            RecordedActionKind.CopyGridCell, RecordedActionKind.SearchAndSelectGridCell,
-            RecordedActionKind.WaitUntilGridCellEquals, RecordedActionKind.WaitUntilGridContainsRow
-        })
-        {
-            foreach (var key in new[] { secondKey, firstKey, secondKey, firstKey })
-                steps.Add(Address(new(action, grid, StringValue: action == RecordedActionKind.EditGridCellColor ? "#FF0022" : "Ready",
-                    ItemValue: "Ready", DoubleValue: 997, BoolValue: true, DateValue: new DateTime(2026, 10, 29), TimeValue: new TimeSpan(12, 0, 0)),
-                    key, action == RecordedActionKind.SelectGridCellComboItem ? "ShipmentStatus" : "ShippedVolume"));
+            foreach (var action in new[]
+            {
+                RecordedActionKind.SelectGridRow, RecordedActionKind.OpenGridRow, RecordedActionKind.SelectGridCellComboItem,
+                RecordedActionKind.EditGridCellNumber, RecordedActionKind.EditGridCellText, RecordedActionKind.EditGridCellDate,
+                RecordedActionKind.EditGridCellTime, RecordedActionKind.EditGridCellColor, RecordedActionKind.SetGridCellChecked,
+                RecordedActionKind.CopyGridCell, RecordedActionKind.SearchAndSelectGridCell,
+                RecordedActionKind.WaitUntilGridCellEquals, RecordedActionKind.WaitUntilGridContainsRow
+            })
+            {
+                foreach (var key in new[] { secondKey, firstKey, secondKey, firstKey })
+                    steps.Add(Address(new(action, grid, StringValue: action == RecordedActionKind.EditGridCellColor ? "#FF0022" : "Ready",
+                        ItemValue: "Ready", DoubleValue: 997, BoolValue: true, DateValue: new DateTime(2026, 10, 29), TimeValue: new TimeSpan(12, 0, 0)),
+                        key, action == RecordedActionKind.SelectGridCellComboItem ? "ShipmentStatus" : "ShippedVolume"));
+            }
         }
         var generator = new AuthoringCodeGenerator(new AuthoringProjectScanner(), logger: null);
         var preview = generator.GeneratePreview(steps);
         await Assert.That(preview).DoesNotContain(firstKey);
         await Assert.That(preview).DoesNotContain(secondKey);
         await Assert.That(preview).DoesNotContain("GridRowSelector.ByCell");
-        await Assert.That(preview.Split("GridRowKeyReader.CaptureFirst").Length - 1).IsEqualTo(2);
+        await Assert.That(preview.Split("GridRowKeyReader.CaptureFirst").Length - 1).IsEqualTo(2).Because(preview);
         await Assert.That(preview).Contains("GridRowKeyReader.CaptureFirst(Page.ObservedGrid, excludingRows: new[] { gridRow })");
         foreach (var step in steps)
         {

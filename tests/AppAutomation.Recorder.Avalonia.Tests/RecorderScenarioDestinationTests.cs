@@ -134,6 +134,48 @@ public sealed class RecorderScenarioDestinationTests
     }
 
     [Test]
+    public async Task InteractiveSessionOpensLegacyDraftAndSeparatesConfiguredNamesFromAddressesNeedingRepair()
+    {
+        using var project = RecorderScenarioDestinationProject.Create(
+            RecorderScenarioDestinationSources.MainWindowPage, RecorderScenarioDestinationSources.RootScenario);
+        var context = project.CreateSaveContext();
+        var autosave = await project.AutosaveAsync(context);
+        var namedSource = new RecordedControlDescriptor("StockText", UiControlType.TextBox, "Stock text",
+            UiLocatorKind.Name, false, typeof(TextBox).FullName!, null);
+        var named = new RecordedStep(RecordedActionKind.CaptureCheckpoint, namedSource, StepId: Guid.NewGuid(),
+            CheckpointId: Guid.NewGuid(), CheckpointVariableName: "stock", StringValue: "recorded text",
+            ValueKind: RecorderValueKind.Text, ValueAccessorKind: RecorderValueAccessorKind.Text);
+        var grid = namedSource with { ProposedPropertyName = "OrdersGrid", ControlType = UiControlType.Grid,
+            LocatorKind = UiLocatorKind.AutomationId, LocatorValue = "OrdersGrid" };
+        var copy = new RecordedStep(RecordedActionKind.CaptureCopiedValue, grid, StepId: Guid.NewGuid(), CopiedValueId: Guid.NewGuid(),
+            ValueKind: RecorderValueKind.GridCellText, ValueAccessorKind: RecorderValueAccessorKind.GridCellText)
+        {
+            GridRowConditions = [new("Id", "recorded-order-id")], GridTargetColumnName = "Value"
+        };
+        var state = new RecorderAutosaveState(context.ScenarioName, context.DraftIdentity, "LegacyCapture", DateTimeOffset.UtcNow, [named, copy]);
+        var payload = JsonSerializer.SerializeToNode(state)!;
+        payload["Steps"]![0]!["Control"]!.AsObject().Remove("IsStableNameLocator");
+        var marker = RecorderAutosaveStateSerializer.MarkerPrefix + Convert.ToBase64String(Encoding.UTF8.GetBytes(payload.ToJsonString()));
+        var source = await File.ReadAllLinesAsync(autosave.ScenarioFilePath!);
+        await File.WriteAllLinesAsync(autosave.ScenarioFilePath!, source.Select(line =>
+            line.StartsWith(RecorderAutosaveStateSerializer.MarkerPrefix, StringComparison.Ordinal) ? marker : line));
+        using var recorder = InteractiveScenarioSelectionFixture.Create(project.RootPath, configure: options =>
+            options.ControlHints.Add(new("Stock text", RecorderActionHint.None, UiControlType.TextBox, UiLocatorKind.Name)));
+        await recorder.WaitForScanAsync();
+        recorder.SelectValidTarget(context.ScenarioName);
+
+        await Assert.That(await recorder.Selection.RestoreAutosaveAsync()).IsTrue();
+        var journal = recorder.Session.StepJournal;
+        await Assert.That(journal.Count).IsEqualTo(2);
+        await Assert.That(journal[0].CanPersist).IsTrue();
+        await Assert.That(journal[0].Preview).Contains("Page.StockText.Text");
+        await Assert.That(journal[1].CanPersist).IsFalse();
+        await Assert.That(journal[1].StatusMessage).Contains("no replay-time row address");
+        await Assert.That(((IRecorderStepEditingSessionDetails)recorder.Session)
+            .TryCreateStepEditDraft(copy.StepId, out _, out _)).IsTrue();
+    }
+
+    [Test]
     public async Task AutosaveRecoveryRejectsMalformedStructuresBeforeReturningSteps()
     {
         using var project = RecorderScenarioDestinationProject.Create();

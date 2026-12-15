@@ -84,6 +84,8 @@ internal sealed record RecorderStepEditDraft(
 
     public int? GridCapturedRowPosition { get; init; }
 
+    public bool CanCaptureGridRowKey { get; init; }
+
     public bool CanConvertTextCheckpointToNumber { get; init; }
 
     public RecorderNumericType? NumericType { get; init; }

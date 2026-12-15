@@ -758,7 +758,7 @@ public sealed class RecorderStableGridSelectorTests
                 StepId = Guid.NewGuid(),
                 CheckpointId = Guid.NewGuid(),
                 CheckpointVariableName = "requiredAmount",
-                GridRowSourceMode = RecorderGridRowSourceMode.RecordedStableKey,
+                GridRowSourceMode = RecorderGridRowSourceMode.AnyAvailableRow,
                 GridCapturedRowPosition = null,
                 CanCaptureGridRowKey = true
             });

@@ -1242,10 +1242,9 @@ internal sealed partial class RecorderGridCaptureResolver
         var hasAuthoritativeView = false;
         try
         {
-            var collectionView = gridSource.GetType().GetProperty("CollectionView")?.GetValue(gridSource);
-            if (collectionView is IEnumerable currentView and not string)
+            if (NativeGridSelectionAccess.TryReadCurrentDataView(gridSource, out var currentView))
             {
-                viewItems = currentView.Cast<object?>().ToArray();
+                viewItems = currentView;
                 hasAuthoritativeView = true;
             }
             else if (gridSource is ItemsControl itemsControl)
@@ -1259,51 +1258,13 @@ internal sealed partial class RecorderGridCaptureResolver
             return null;
         }
 
-        var itemIndexes = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
-        for (var index = 0; index < items.Count; index++)
-        {
-            if (items[index] is not { } item || !itemIndexes.TryAdd(item, index))
-            {
-                return null;
-            }
-        }
-
-        var positions = new Dictionary<object, double>(ReferenceEqualityComparer.Instance);
-        foreach (var candidate in EnumerateDescendantControls(gridSource))
-        {
-            if (!IsVisibleForCapture(candidate)
-                || candidate.Opacity <= 0.01
-                || candidate.Bounds.Width <= 0
-                || candidate.Bounds.Height <= 0
-                || candidate.DataContext is not { } context)
-            {
-                continue;
-            }
-
-            var row = itemIndexes.ContainsKey(context)
-                ? context
-                : GridPropertyValueReader.TryReadPath(
-                    context,
-                    definition.CellContext.RowPath,
-                    out var contextRow)
-                    ? contextRow
-                    : null;
-            if (row is null || !itemIndexes.ContainsKey(row))
-            {
-                continue;
-            }
-
-            var point = candidate.TranslatePoint(new Point(0, 0), gridSource);
-            if (point is null || point.Value.Y < 0 || point.Value.Y >= gridSource.Bounds.Height)
-            {
-                continue;
-            }
-
-            if (!positions.TryGetValue(row, out var currentY) || point.Value.Y < currentY)
-            {
-                positions[row] = point.Value.Y;
-            }
-        }
+        var visibleContexts = EnumerateDescendantControls(gridSource)
+            .Where(candidate => !ReferenceEquals(candidate, gridSource) && IsVisibleForCapture(candidate) && candidate.Opacity > 0.01
+                && candidate.Bounds.Width > 0 && candidate.Bounds.Height > 0 && candidate.DataContext is not null)
+            .Select(candidate => (Context: candidate.DataContext!, Point: candidate.TranslatePoint(default, gridSource), candidate.Bounds.Height))
+            .Where(candidate => candidate.Point is { } point && point.Y >= 0 && point.Y < gridSource.Bounds.Height)
+            .Select(candidate => (candidate.Context, candidate.Point!.Value.Y, candidate.Height));
+        var positions = GridCurrentViewPositionResolver.ReadVisiblePositions(items, visibleContexts, definition.CellContext.RowPath);
 
         return GridCurrentViewPositionResolver.FindPosition(
             viewItems, positions, selectedRow, hasAuthoritativeView);

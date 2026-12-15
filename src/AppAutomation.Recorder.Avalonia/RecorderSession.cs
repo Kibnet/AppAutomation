@@ -732,7 +732,7 @@ internal sealed partial class RecorderSession :
             return false;
         }
 
-        _journal.ReplaceAll(result.Steps);
+        _journal.ReplaceAll(result.Steps.Select(_selectorResolver.ConfirmRestoredValueName).ToArray());
         _journal.ClearMoveHistory();
         _selectorResolver.ClearPresenterTimeSources();
         _recordingGeneratedValueSeries = null;
@@ -748,11 +748,9 @@ internal sealed partial class RecorderSession :
 
         var graphValidation = ApplyScenarioGraphValidation();
         UpdateLatestPreviewFromSteps();
-        SetStatusAfterGraphValidation(
-            graphValidation,
-            result.Message,
-            RecorderValidationStatus.Valid);
-        return graphValidation.Success;
+        SetStatus(graphValidation.Success ? result.Message : $"{result.Message} Some steps need repair: {graphValidation.Error}",
+            graphValidation.Success ? RecorderValidationStatus.Valid : RecorderValidationStatus.Invalid);
+        return true;
     }
 
     public bool TryCreateStepEditDraft(
@@ -4782,10 +4780,10 @@ internal sealed partial class RecorderSession :
         RecordedStep step,
         IEnumerable<RecordedStep> precedingSteps)
     {
-        if (step.GridRowSourceMode == RecorderGridRowSourceMode.CurrentTableRow
+        if (step.GridRowSourceMode is RecorderGridRowSourceMode.CurrentTableRow or RecorderGridRowSourceMode.AnyAvailableRow
             || step.GridRowAnchorCheckpointId is not null
             || step.GridRowConditions is not { Count: > 0 } conditions
-            || conditions.Any(static condition => condition.ValueReference is not null))
+            || conditions.Any(RecorderValueCaptureAddress.HasBoundKey))
         {
             return step;
         }
@@ -5155,6 +5153,7 @@ internal sealed partial class RecorderSession :
             step.RepeatedItemKey ?? string.Empty,
             step.GridTargetColumnName ?? string.Empty,
             System.Text.Json.JsonSerializer.Serialize(step.GridHeader),
+            System.Text.Json.JsonSerializer.Serialize(step.GridGroupPosition),
             System.Text.Json.JsonSerializer.Serialize(step.TextTransform),
             step.GridRowSourceMode.ToString(),
             step.GridCapturedRowPosition?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty,
@@ -5162,7 +5161,7 @@ internal sealed partial class RecorderSession :
             step.GridRowConditions is null
                 ? string.Empty
                 : string.Join("\u001F", step.GridRowConditions.Select(static condition =>
-                    $"{condition.ColumnName}={condition.Value}:{condition.ValueReference?.Kind}:{condition.ValueReference?.ValueId:N}")),
+                    $"{condition.ColumnName}={condition.Value}:{condition.ValueReference?.Kind}:{condition.ValueReference?.ValueId:N}:{condition.IsFixedValue}")),
             step.IntValue?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty,
             step.FilterCommitMode?.ToString() ?? string.Empty,
             step.FolderExportCommitMode?.ToString() ?? string.Empty,

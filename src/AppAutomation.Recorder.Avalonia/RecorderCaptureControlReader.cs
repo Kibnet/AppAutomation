@@ -117,7 +117,7 @@ internal sealed class RecorderCaptureControlReader(RecorderSelectorResolver sele
             locatorKind,
             fallbackToName,
             source.GetType().FullName ?? source.GetType().Name,
-            warning);
+            warning) { IsStableNameLocator = locatorKind == UiLocatorKind.Name };
     }
 
     internal static bool HasExactLocator(Control source, UiLocatorKind locatorKind, string locatorValue)

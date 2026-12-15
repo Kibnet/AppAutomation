@@ -1332,7 +1332,7 @@ internal sealed partial class RecorderStepFactory
             hint.TargetGridLocatorKind,
             hint.TargetFallbackToName,
             source.GetType().FullName ?? source.GetType().Name,
-            warning);
+            warning) { IsStableNameLocator = hint.TargetGridLocatorKind == UiLocatorKind.Name };
 
         return hint.EditorKind switch
         {
@@ -1519,13 +1519,12 @@ internal sealed partial class RecorderStepFactory
         }
 
         var warning = $"Recorded grid user action '{hint.ActionKind}' from configured hint.";
-        var descriptor = new RecordedControlDescriptor(
-            RecorderNaming.CreateControlPropertyName(hint.TargetGridLocatorValue, UiControlType.Grid),
+        var descriptor = CreateCompositeDescriptor(
+            hint.TargetGridLocatorValue,
             UiControlType.Grid,
-            hint.TargetGridLocatorValue.Trim(),
             hint.TargetGridLocatorKind,
             hint.TargetFallbackToName,
-            source.GetType().FullName ?? source.GetType().Name,
+            source,
             warning);
 
         return hint.ActionKind switch
@@ -2498,7 +2497,7 @@ internal sealed partial class RecorderStepFactory
             CopiedValueId = copiedValue.CopiedValueId,
             CopiedValueVariableName = copiedValue.VariableName
         };
-        return CreateStepFromSnapshot(snapshot, step, "Captured text for replay-time clipboard copy.");
+        return PreferCurrentTableRow(CreateStepFromSnapshot(snapshot, step, "Captured text for replay-time clipboard copy."));
     }
 
     internal static bool TryCreateTextCopySnapshot(RecorderSemanticValueSnapshot source,
@@ -3566,7 +3565,7 @@ internal sealed partial class RecorderStepFactory
                 configuredGrid.RowConditions
                     .Select(static condition => new RecordedGridRowCondition(
                         condition.ColumnName.Trim(),
-                        condition.Value ?? string.Empty))
+                        condition.Value ?? string.Empty) { IsFixedValue = condition.IsFixedValue })
                     .ToArray(),
                 configuredGrid.TargetColumnName.Trim());
         }
@@ -4364,7 +4363,7 @@ internal sealed partial class RecorderStepFactory
             return StepCreationResult.Unsupported("Grid copy-cell action requires row and column indexes from the hint or grid cell context.");
         }
 
-        return CreateGridStep(
+        return PreferCurrentTableRow(CreateGridStep(
             source,
             new RecordedStep(
                 RecordedActionKind.CopyGridCell,
@@ -4377,7 +4376,7 @@ internal sealed partial class RecorderStepFactory
             hint.TargetGridLocatorKind,
             rowIndex,
             columnIndex,
-            excludeTargetColumnFromIdentity: true);
+            excludeTargetColumnFromIdentity: true));
     }
 
     private RecorderActionHint TryResolveActionHint(Control control, RecordedControlDescriptor descriptor)
@@ -5249,7 +5248,7 @@ internal sealed partial class RecorderStepFactory
             definition.RuntimeLocatorKind,
             definition.RuntimeFallbackToName,
             gridSource.GetType().FullName ?? gridSource.GetType().Name,
-            Warning: null);
+            Warning: null) { IsStableNameLocator = definition.RuntimeLocatorKind == UiLocatorKind.Name };
     }
 
     private static RecordedStep? TryCreateCatalogGridEditPrototype(

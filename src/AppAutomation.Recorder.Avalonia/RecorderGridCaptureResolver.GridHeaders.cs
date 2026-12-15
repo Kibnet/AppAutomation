@@ -1,4 +1,5 @@
 using AppAutomation.Abstractions;
+using AppAutomation.Avalonia;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -59,9 +60,28 @@ internal sealed partial class RecorderGridCaptureResolver
             var locator = _selectorResolver.Resolve(grid, UiControlType.Grid);
             if (!locator.Success || locator.Control is null) { error = locator.Message; return false; }
             candidate = new(locator.Control, RecorderValueKind.Text, RecorderValueAccessorKind.GridHeaderText,
-                StringValue: text, Header: logical, DisplayText: text);
+                StringValue: text, Header: logical, DisplayText: text,
+                GroupPosition: address.Kind == GridHeaderKind.Group ? ReadGroupPosition(headers, grid, owner, address) : null);
             return true;
         }
         catch (InvalidOperationException ex) { error = ex.Message; return false; }
+    }
+
+    private static RecorderGridGroupPosition ReadGroupPosition(IReadOnlyList<GridHeaderMetadata> headers,
+        Control grid, Control selected, GridHeaderSelector address)
+    {
+        var available = headers.Where(header => header.Source is Control control && control.Bounds.Height > 0
+            && header.Top + control.Bounds.Height > 0 && header.Top < grid.Bounds.Height).ToArray();
+        try
+        {
+            var groups = GridHeaderMetadataReader.OrderedGroups(available,
+                address.Path.Select(static part => part.Name).ToArray(), AutomationProperties.GetAutomationId(grid) ?? grid.GetType().Name);
+            var fromStart = GridHeaderViewport.IsAtStart(grid, groups.Select(static group => (Control)group.Source));
+            return new(Array.FindIndex(groups, group => ReferenceEquals(group.Source, selected)), groups.Length, fromStart);
+        }
+        catch (InvalidOperationException)
+        {
+            return new(-1, 0);
+        }
     }
 }

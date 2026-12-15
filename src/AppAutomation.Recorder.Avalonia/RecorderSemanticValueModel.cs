@@ -114,6 +114,7 @@ internal static class RecorderSemanticValueModel
             GridRowConditions = candidate.GridContext?.RowConditions,
             GridTargetColumnName = candidate.GridContext?.TargetColumnName,
             GridHeader = candidate.Header,
+            GridGroupPosition = candidate.GroupPosition,
             CapturedDisplayText = candidate.DisplayText ?? candidate.StringValue,
             RepeatedItemKey = candidate.RepeatedItemKey
         };
@@ -193,7 +194,8 @@ internal static class RecorderSemanticValueModel
             gridContext,
             prototype.RepeatedItemKey,
             prototype.GridHeader,
-            prototype.CapturedDisplayText);
+            prototype.CapturedDisplayText,
+            prototype.GridGroupPosition);
     }
 
     internal static StepCreationResult CreateStepFromSnapshot(
@@ -218,6 +220,7 @@ internal static class RecorderSemanticValueModel
                 GridCapturedRowPosition = prototype.GridCapturedRowPosition,
                 CanCaptureGridRowKey = prototype.CanCaptureGridRowKey,
                 GridHeader = prototype.GridHeader,
+                GridGroupPosition = prototype.GridGroupPosition,
                 TextTransform = prototype.TextTransform,
                 CapturedDisplayText = prototype.CapturedDisplayText,
                 RepeatedItemKey = prototype.RepeatedItemKey
@@ -355,7 +358,8 @@ internal static class RecorderSemanticValueModel
         GridValueContext? GridContext = null,
         string? RepeatedItemKey = null,
         GridHeaderSelector? Header = null,
-        string? DisplayText = null);
+        string? DisplayText = null,
+        RecorderGridGroupPosition? GroupPosition = null);
 
     internal sealed record GridValueContext(
         int RowIndex,

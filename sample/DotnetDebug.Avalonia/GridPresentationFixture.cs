@@ -31,6 +31,7 @@ namespace DotnetDebug.Avalonia;
 public static class GridPresentationFixture
 {
     public const string NotificationRecoveryEnvironmentVariable = "APPAUTOMATION_NOTIFICATION_RECOVERY_FIXTURE";
+    public const string GroupHeadersEnvironmentVariable = "APPAUTOMATION_GRID_PRESENTATION_GROUP_HEADERS";
 
     public sealed record Row
     {
@@ -62,8 +63,13 @@ public static class GridPresentationFixture
     {
         var displayCulture = Environment.GetEnvironmentVariable("APPAUTOMATION_NATIVE_GRID_CULTURE") is { Length: > 0 } cultureName
             ? CultureInfo.GetCultureInfo(cultureName) : CultureInfo.CurrentCulture;
-        var original = Enumerable.Range(0, 32).Select(index => index < 2 ? new Row()
-            : new Row { Product = "First", Volume = index + 1, PositionNumber = index + 1 }).ToArray();
+        var groupHeaders = Environment.GetEnvironmentVariable(GroupHeadersEnvironmentVariable);
+        var withGroupHeaders = groupHeaders is "1" or "scroll";
+        var original = groupHeaders == "scroll"
+            ? Enumerable.Range(0, 28).Select(index => new Row { Unit = index < 24 ? "kg" : "pcs" }).ToArray()
+            : withGroupHeaders ? new[] { new Row { Unit = "kg" }, new Row { Unit = "pcs" } }
+            : Enumerable.Range(0, 32).Select(index => index < 2 ? new Row()
+                : new Row { Product = "First", Volume = index + 1, PositionNumber = index + 1 }).ToArray();
         var grid = new DataGridControl
         {
             Width = 780, Height = 240, ShowGroupPanel = false,
@@ -188,8 +194,12 @@ public static class GridPresentationFixture
         });
         AddButton("DuplicateFirstRow", () => grid.ItemsSource = new ObservableCollection<Row>(original.Concat([original[0]])));
         AddButton("AddEmptyRow", () => ((ObservableCollection<Row>)grid.ItemsSource!).Add(new Row()));
-        grid.SelectionChanged += (_, _) => Publish();
-        grid.LayoutUpdated += (_, _) => Publish();
+        if (withGroupHeaders) PublishGroupHeaders(grid);
+        else
+        {
+            grid.SelectionChanged += (_, _) => Publish();
+            grid.LayoutUpdated += (_, _) => Publish();
+        }
         return Environment.GetEnvironmentVariable(NotificationRecoveryEnvironmentVariable) == "1"
             ? new NotificationRecoverySurface(root, grid, original)
             : root;
@@ -213,6 +223,26 @@ public static class GridPresentationFixture
             if (AutomationProperties.GetItemStatus(grid) != publication)
                 AutomationProperties.SetItemStatus(grid, publication);
         }
+    }
+
+    private static void PublishGroupHeaders(DataGridControl grid)
+    {
+        var column = grid.Columns[nameof(Row.Unit)];
+        column.SortIndex = 0;
+        column.SortDirection = System.ComponentModel.ListSortDirection.Ascending;
+        grid.AutoExpandAllGroups = true;
+        grid.GroupCount = 1;
+        grid.LayoutUpdated += (_, _) =>
+        {
+            foreach (var header in grid.GetVisualDescendants().OfType<DataGridGroupRowControl>())
+            {
+                if (header.GroupValue is not string unit) continue;
+                AutomationProperties.SetAccessibilityView(header, AccessibilityView.Control);
+                AutomationProperties.SetControlTypeOverride(header, AutomationControlType.Group);
+                AutomationProperties.SetItemStatus(header, GridHeaderSelector.Group(nameof(Row.Unit), unit).ToAutomationValue());
+                AutomationProperties.SetName(header, $"Unit: {unit}");
+            }
+        };
     }
 
     // The notification stand extends the existing native table in its normal MainWindow tab.

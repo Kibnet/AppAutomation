@@ -1,4 +1,5 @@
 using AppAutomation.Abstractions;
+using AppAutomation.Avalonia;
 using AppAutomation.Avalonia.Headless.Automation.GridAutomation;
 using AppAutomation.Avalonia.Headless.Internal.AutomationModel;
 using Avalonia;
@@ -56,12 +57,27 @@ public sealed partial class HeadlessControlResolver
         }
 
         public GridHeaderSelector CaptureFirstGroup(IReadOnlyList<string> fields, int timeoutMs = 5000,
-            GridHeaderContextDefinition? context = null) => UiWait.Until(
+            GridHeaderContextDefinition? context = null) => CaptureGroup(fields, timeoutMs, context,
+                headers => GridHeaderMetadataReader.FirstGroup(headers, fields, _gridDescription), "an available group");
+
+        public GridHeaderSelector CaptureGroupAt(IReadOnlyList<string> fields, int position, int expectedCount,
+            int timeoutMs = 5000, GridHeaderContextDefinition? context = null) => CaptureGroup(fields, timeoutMs, context,
+                headers =>
+                {
+                    var groups = headers.Where(static header => header.Selector?.Kind == GridHeaderKind.Group)
+                        .Select(static header => (Control)header.Source);
+                    GridHeaderMetadataReader.RequireLeadingViewport(GridHeaderViewport.IsAtStart(Inner.Control, groups), _gridDescription);
+                    return GridHeaderMetadataReader.GroupAt(headers, fields, position, expectedCount, _gridDescription);
+                },
+                $"group {position + 1} of {expectedCount} available groups");
+
+        private GridHeaderSelector CaptureGroup(IReadOnlyList<string> fields, int timeoutMs, GridHeaderContextDefinition? context,
+            Func<IReadOnlyList<GridHeaderMetadata>, GridHeaderSelector?> find, string expected) => UiWait.Until(
                 () => AppAutomation.Avalonia.Headless.Session.HeadlessRuntime.Dispatch(() =>
-                    GridHeaderMetadataReader.FirstGroup(ReadHeaderMetadata(context, availableOnly: true), fields, _gridDescription)),
+                    find(ReadHeaderMetadata(context, availableOnly: true))),
                 static address => address is not null,
                 new UiWaitOptions { Timeout = TimeSpan.FromMilliseconds(timeoutMs), PollInterval = TimeSpan.FromMilliseconds(25) },
-                $"Grid '{_gridDescription}' did not expose an available group for '{string.Join(" / ", fields)}'.")!;
+                $"Grid '{_gridDescription}' did not expose {expected} for '{string.Join(" / ", fields)}'.")!;
 
         private IReadOnlyList<GridHeaderMetadata> ReadHeaderMetadata(GridHeaderContextDefinition? context, bool availableOnly = false)
         {
@@ -178,10 +194,11 @@ public sealed partial class HeadlessControlResolver
             ArgumentNullException.ThrowIfNull(identityColumns);
             ArgumentException.ThrowIfNullOrWhiteSpace(rowPath);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(timeoutMs);
+            var objectIdentity = identityColumns.Any(static column => column.IsObjectKey);
             var budget = UiOperationTimeoutBudget.Start(timeoutMs, "capture grid row key");
             AppAutomation.Avalonia.Headless.Session.HeadlessRuntime.Dispatch(() =>
                 BringIntoOuterViewport(Inner.Control));
-            var rows = UiWait.Until(() => ReadIndexedRows(identityColumns.Any(static column => column.IsObjectKey)),
+            var rows = UiWait.Until(() => ReadIndexedRows(objectIdentity),
                 available => available.Length > position,
                 new UiWaitOptions
                 {
@@ -190,34 +207,41 @@ public sealed partial class HeadlessControlResolver
                 }, $"Grid '{_gridDescription}' did not materialize a row at current view position {position} within the operation timeout.");
             if (rows.Length > 0 && rows[0].Item is not null)
             {
-                var item = AppAutomation.Avalonia.Headless.Session.HeadlessRuntime.Dispatch(() =>
-                    ReadDisplayedItemAtPosition(Inner.Control, rows, rowPath, position));
-                if (item is null)
+                var identity = AppAutomation.Avalonia.Headless.Session.HeadlessRuntime.Dispatch<GridRowPositionIdentity?>(() =>
                 {
-                    throw new InvalidOperationException(
-                        $"Grid '{AutomationId}' cannot prove the displayed position {position}: "
-                        + "the visible rows do not establish their position in the current view.");
-                }
+                    _ = budget.Remaining;
+                    var grid = Inner.Control;
+                    var currentRows = IndexModelRows(ReadModelRows(objectIdentity));
+                    var current = ReadDisplayedItemAtPosition(grid, currentRows, rowPath, position);
+                    if (current.Item is null) return null;
+                    if (current.IsVisible) return CaptureUniqueIdentity(currentRows,
+                        currentRows.Single(row => ReferenceEquals(row.Item, current.Item)));
 
-                var selected = rows.Single(row => ReferenceEquals(row.Item, item));
-                return CaptureUniqueIdentity(selected);
+                    _ = budget.Remaining;
+                    if (!HeadlessGridRuntimeAccess.RevealRow(grid, current.Item)) return null;
+                    grid.Dispatcher.RunJobs();
+                    grid.UpdateLayout();
+                    var refreshed = IndexModelRows(ReadModelRows(objectIdentity));
+                    var revealed = ReadDisplayedItemAtPosition(grid, refreshed, rowPath, position);
+                    return revealed.IsVisible && ReferenceEquals(revealed.Item, current.Item)
+                        ? CaptureUniqueIdentity(refreshed, refreshed.Single(row => ReferenceEquals(row.Item, current.Item)))
+                        : null;
+                });
+                return identity ?? throw new InvalidOperationException(
+                    $"Grid '{AutomationId}' cannot prove the displayed position {position}: "
+                    + "the visible rows do not establish their position in the current view.");
             }
 
             var row = rows[position];
-            if (row.Item is not null)
-            {
-                return CaptureUniqueIdentity(row);
-            }
-
             return AppAutomation.Avalonia.Headless.Session.HeadlessRuntime.Dispatch(() =>
-                CaptureUniqueIdentity(row));
+                CaptureUniqueIdentity(rows, row));
 
-            GridRowPositionIdentity CaptureUniqueIdentity(IndexedHeadlessRow selected)
+            GridRowPositionIdentity CaptureUniqueIdentity(IndexedHeadlessRow[] candidates, IndexedHeadlessRow selected)
             {
-                var identities = rows.Select(candidate => identityColumns
+                var identities = candidates.Select(candidate => identityColumns
                     .Select(column => ReadCellSnapshot(candidate, column).DisplayText)
                     .ToArray()).ToArray();
-                var selectedIndex = Array.IndexOf(rows, selected);
+                var selectedIndex = Array.IndexOf(candidates, selected);
                 var selectedValues = identities[selectedIndex];
                 if (identities.Count(values => values.SequenceEqual(selectedValues, StringComparer.Ordinal)) != 1)
                 {
@@ -225,65 +249,29 @@ public sealed partial class HeadlessControlResolver
                         $"Grid '{_gridDescription}' row at current view position {position} has a non-unique runtime key.");
                 }
 
-                if (identityColumns.Any(static column => column.IsObjectKey))
-                    AppAutomation.Avalonia.Headless.Session.HeadlessRuntime.Dispatch(() => VerifyObjectRowPublication(selected, identityColumns));
+                if (objectIdentity) VerifyObjectRowPublication(selected, identityColumns);
+                _ = budget.Remaining;
                 return new GridRowPositionIdentity(selectedValues, IsUnique: true);
             }
         }
 
-        private static object? ReadDisplayedItemAtPosition(
+        private static (object? Item, bool IsVisible) ReadDisplayedItemAtPosition(
             Control grid,
             IReadOnlyList<IndexedHeadlessRow> rows,
             string rowPath,
             int position)
         {
-            var itemIndexes = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
-            for (var index = 0; index < rows.Count; index++)
-            {
-                if (rows[index].Item is not { } item || !itemIndexes.TryAdd(item, index))
-                {
-                    return null;
-                }
-            }
-
-            var positions = new Dictionary<object, double>(ReferenceEqualityComparer.Instance);
-            foreach (var candidate in grid.GetVisualDescendants().OfType<Control>())
-            {
-                if (!candidate.IsEffectivelyVisible
-                    || candidate.Opacity <= 0.01
-                    || candidate.Bounds.Width <= 0
-                    || candidate.Bounds.Height <= 0
-                    || candidate.DataContext is not { } context)
-                {
-                    continue;
-                }
-
-                var item = itemIndexes.ContainsKey(context)
-                    ? context
-                    : GridPropertyValueReader.TryReadPath(context, rowPath, out var contextRow)
-                        ? contextRow
-                        : null;
-                if (item is null || !itemIndexes.ContainsKey(item))
-                {
-                    continue;
-                }
-
-                var point = candidate.TranslatePoint(new Point(0, 0), grid);
-                if (point is null || point.Value.Y < 0 || point.Value.Y >= grid.Bounds.Height)
-                {
-                    continue;
-                }
-
-                if (!positions.TryGetValue(item, out var currentY) || point.Value.Y < currentY)
-                {
-                    positions[item] = point.Value.Y;
-                }
-            }
-
-            var (viewItems, hasAuthoritativeView) =
-                HeadlessGridRuntimeAccess.ReadCurrentViewItems(grid);
+            var items = rows.Select(static row => row.Item).ToArray();
+            var visibleContexts = grid.GetVisualDescendants().OfType<Control>()
+                .Where(candidate => candidate.IsEffectivelyVisible && candidate.Opacity > 0.01
+                    && candidate.Bounds.Width > 0 && candidate.Bounds.Height > 0 && candidate.DataContext is not null)
+                .Select(candidate => (Context: candidate.DataContext!, Point: candidate.TranslatePoint(default, grid), candidate.Bounds.Height))
+                .Where(candidate => candidate.Point is { } point && point.Y >= 0 && point.Y < grid.Bounds.Height)
+                .Select(candidate => (candidate.Context, candidate.Point!.Value.Y, candidate.Height));
+            var positions = GridCurrentViewPositionResolver.ReadVisiblePositions(items, visibleContexts, rowPath);
+            var hasAuthoritativeView = NativeGridSelectionAccess.TryReadCurrentDataView(grid, out var viewItems);
             return GridCurrentViewPositionResolver.FindItemAtPosition(
-                viewItems, positions, position, hasAuthoritativeView);
+                hasAuthoritativeView ? viewItems : items, positions, position, hasAuthoritativeView);
         }
 
         public bool TryGetColumnIndex(string columnName, out int columnIndex)
@@ -1766,14 +1754,10 @@ public sealed partial class HeadlessControlResolver
 
         private IndexedHeadlessRow[] ReadIndexedRows(bool objectIdentity = false)
         {
-            var sourceItems = objectIdentity
-                ? AppAutomation.Avalonia.Headless.Session.HeadlessRuntime.Dispatch(ReadObjectIdentityView)
-                : ReadSourceItems();
+            var sourceItems = AppAutomation.Avalonia.Headless.Session.HeadlessRuntime.Dispatch(() => ReadModelRows(objectIdentity));
             if (sourceItems.Length > 0 || objectIdentity)
             {
-                return sourceItems
-                    .Select(static (item, index) => new IndexedHeadlessRow(index, item, null))
-                    .ToArray();
+                return IndexModelRows(sourceItems);
             }
 
             return ReadVisualRows()
@@ -1785,11 +1769,11 @@ public sealed partial class HeadlessControlResolver
                 .ToArray();
         }
 
-        private object?[] ReadSourceItems()
-        {
-            return AppAutomation.Avalonia.Headless.Session.HeadlessRuntime.Dispatch(() =>
-                HeadlessGridRuntimeAccess.ReadSourceItems(Inner.Control));
-        }
+        private object?[] ReadModelRows(bool objectIdentity) => objectIdentity
+            ? ReadObjectIdentityView() : HeadlessGridRuntimeAccess.ReadSourceItems(Inner.Control);
+
+        private static IndexedHeadlessRow[] IndexModelRows(object?[] items) =>
+            items.Select(static (item, index) => new IndexedHeadlessRow(index, item, null)).ToArray();
 
         private AutomationElement? FindCatalogVisualCell(
             IndexedHeadlessRow row,

@@ -558,7 +558,10 @@ public sealed class HeadlessControlResolverTests
         var resolved = new HeadlessControlResolver(session.MainWindow).WithGridAutomation(catalog)
             .Resolve<IGridControl>(new UiControlDefinition("HeaderContractGrid", UiControlType.Grid, "HeaderContractGrid"));
         var address = GridHeaderSelector.Group("CustomerLogical", "Second").ThenGroup("Order", "42");
-        var availableHeader = GridHeaderKeyReader.CaptureFirst(resolved, ["CustomerLogical", "Order"]);
+        string[] groupFields = ["CustomerLogical", "Order"];
+        var availableHeader = GridHeaderKeyReader.CaptureFirst(resolved, groupFields);
+        var recordedSecond = GridHeaderKeyReader.Capture(resolved, groupFields, 1, 2);
+        await Assert.That(recordedSecond).IsEqualTo(address);
         await Assert.That(GridValueReader.ReadHeaderText(resolved, GridHeaderSelector.Column("Quantity")))
             .IsEqualTo(avaloniaGrid ? "Quantity" : "Количество");
         await Assert.That(GridValueReader.ReadHeaderText(resolved, address)).IsEqualTo(avaloniaGrid ? "42" : "Номер заказа: 42");
@@ -612,10 +615,17 @@ public sealed class HeadlessControlResolverTests
             SetRows(grid, newRows);
             session.MainWindow.UpdateLayout();
         });
-        var newHeader = GridHeaderKeyReader.CaptureFirst(resolved, ["CustomerLogical", "Order"]);
+        var newHeader = GridHeaderKeyReader.Capture(resolved, groupFields, 0, 2);
+        var newSecond = GridHeaderKeyReader.Capture(resolved, groupFields, 1, 2, distinctFrom: [newHeader]);
+        await Assert.That(new[] { newHeader.Path.Last().Value!, newSecond.Path.Last().Value! })
+            .IsEquivalentTo(["RU-other-1", "RU-other-2"]);
+        Assert.Throws<InvalidOperationException>(() => GridHeaderKeyReader.Capture(resolved, groupFields, 0, 2, distinctFrom: [newHeader]));
+        Assert.Throws<InvalidOperationException>(() => GridHeaderKeyReader.Capture(resolved, groupFields, 0, 1));
         await Assert.That(newHeader.Path.Last().Value).IsNotEqualTo("42");
         var newText = GridValueReader.ReadHeaderText(resolved, newHeader);
+        var secondText = GridValueReader.ReadHeaderText(resolved, newSecond);
         await Assert.That(avaloniaGrid ? newText : TextValue.AfterFirstSeparator(newText, ":")).IsEqualTo(newHeader.Path.Last().Value);
+        await Assert.That(avaloniaGrid ? secondText : TextValue.AfterFirstSeparator(secondText, ":")).IsEqualTo(newSecond.Path.Last().Value);
         var availableRow = GridRowKeyReader.CaptureFirst(resolved);
         var otherAvailableRow = GridRowKeyReader.CaptureFirst(resolved, excludingRows: [availableRow]);
         await Assert.That(otherAvailableRow.Conditions.Select(static part => part.Value).ToArray())
@@ -653,6 +663,56 @@ public sealed class HeadlessControlResolverTests
         });
         var restoredRow = GridRowKeyReader.CaptureFirst(resolved, excludingRows: [filteredRow]);
         await Assert.That(restoredRow.Conditions.Single(part => part.ColumnName == "Order").Value).IsEqualTo("RU-other-1");
+
+        if (grid is not Eremex.AvaloniaUI.Controls.DataGrid.DataGridControl scrollableGrid) return;
+        var scrollRows = Enumerable.Range(0, 29)
+            .Select(index => new HeaderContractRow(index < 24 ? "North" : "South", $"RU-{index:D2}", index + 1)).ToArray();
+        HeadlessRuntime.Dispatch(() =>
+        {
+            SetRows(scrollableGrid, scrollRows);
+            session.MainWindow.UpdateLayout();
+            scrollableGrid.Dispatcher.RunJobs();
+            session.MainWindow.UpdateLayout();
+        });
+        string[] parentFields = ["CustomerLogical"];
+        await Assert.That(GridHeaderKeyReader.Capture(resolved, parentFields, 0, 1))
+            .IsEqualTo(GridHeaderSelector.Group("CustomerLogical", "North"));
+
+        HeadlessRuntime.Dispatch(() =>
+        {
+            var viewport = scrollableGrid.GetVisualDescendants().OfType<ScrollViewer>().Single(viewer =>
+                ReferenceEquals(viewer.TemplatedParent, scrollableGrid) && viewer.Extent.Height > viewer.Viewport.Height);
+            // The first southern data row is preceded by its customer and order headers.
+            var southGroupIndex = scrollableGrid.GetVisibleRowIndexByRowIndex(24) - 2;
+            viewport.SetCurrentValue(ScrollViewer.OffsetProperty,
+                new Vector(viewport.Offset.X, Math.Min(southGroupIndex, viewport.Extent.Height - viewport.Viewport.Height)));
+            scrollableGrid.Dispatcher.RunJobs();
+            session.MainWindow.UpdateLayout();
+        });
+        await Assert.That(GridHeaderKeyReader.CaptureFirst(resolved, parentFields))
+            .IsEqualTo(GridHeaderSelector.Group("CustomerLogical", "South"));
+        var wrongViewport = Assert.Throws<InvalidOperationException>(() => GridHeaderKeyReader.Capture(resolved, parentFields, 0, 1));
+        await Assert.That(wrongViewport!.Message).Contains("not at a proven start");
+
+        HeadlessRuntime.Dispatch(() =>
+        {
+            using var recorder = new RecorderSession(session.MainWindow, new AppAutomationRecorderOptions
+            {
+                ShowOverlay = false, GridAutomation = catalog,
+                Validation = new RecorderValidationOptions { ValidateRuntimeTargets = false, CaptureInvalidSteps = true }
+            }, validationRootProvider: () => scrollableGrid, attachWindowHandlers: false);
+            var header = scrollableGrid.GetVisualDescendants().OfType<Eremex.AvaloniaUI.Controls.DataGrid.Visuals.DataGridGroupRowControl>()
+                .Single(candidate => candidate.IsEffectivelyVisible && candidate.GroupValue as string == "South");
+            RecorderCheckTargetSelection? selection = null;
+            recorder.CheckTargetSelected += (_, e) => selection = e.Selection;
+            recorder.Start();
+            recorder.BeginCheckTargetSelection();
+            recorder.SelectCheckTargetForTesting(header);
+            ((IRecorderCheckpointSessionDetails)recorder).CaptureCheckpoint(selection!, "customer");
+            var step = recorder.StepJournal.Single();
+            if (step.CanPersist || !step.StatusMessage.Contains("not proven from the start", StringComparison.Ordinal))
+                throw new InvalidOperationException($"A scrolled group must not become a relative checkpoint: {step.Preview}");
+        });
     }
 
     public sealed record HeaderContractRow(string Customer, string Order, double Quantity)
@@ -750,9 +810,13 @@ public sealed class HeadlessControlResolverTests
                     if (!result.Success) throw new InvalidOperationException(result.Message);
                     recorder.AddRecordedStepForTesting(result.Step!);
                 }
+                var preview = recorder.ExportPreview();
                 if (recorder.StepCount != 1 || recorder.PersistableStepCount != 1
-                    || !recorder.ExportPreview().Contains("GridValueReader.Read", StringComparison.Ordinal))
-                    throw new InvalidOperationException($"{action} did not create one persistable value read: {recorder.LatestStatus}");
+                    || !preview.Contains("GridValueReader.Read", StringComparison.Ordinal))
+                {
+                    var target = selection?.ValueSnapshot?.Prototype;
+                    throw new InvalidOperationException($"{action} on {target?.GridTargetColumnName} at position {target?.GridCapturedRowPosition} did not create one persistable read: {preview}");
+                }
             }
             foreach (var header in grid.GetVisualDescendants().OfType<Eremex.AvaloniaUI.Controls.DataGrid.Visuals.DataGridGroupRowControl>()
                 .Where(static header => header.IsEffectivelyVisible).ToArray())
@@ -831,8 +895,12 @@ public sealed class HeadlessControlResolverTests
                         if (selection.ValueSnapshot.Prototype.GridRowConditions?.Single().Value != rows[rowIndex].Id.ToString())
                             throw new InvalidOperationException($"Check selected a different row instead of row {rowIndex + 1}.");
                         RecordRead(action);
-                        if (recorder.ExportPreview().Contains("GridRowSelector.ByCell(", StringComparison.Ordinal))
+                        var preview = recorder.ExportPreview();
+                        if (preview.Contains("GridRowSelector.ByCell(", StringComparison.Ordinal))
                             throw new InvalidOperationException($"{field.Name}: recorded row key leaked in {action}.");
+                        if (action != RecordedActionKind.AssertValue
+                            && !preview.Contains($"GridRowKeyReader.Capture(Page.FullContractGrid, {rowIndex})", StringComparison.Ordinal))
+                            throw new InvalidOperationException($"{field.Name}: {action} lost current data row position {rowIndex}: {preview}");
                         cellsChecked++;
                     }
                 }
@@ -856,6 +924,20 @@ public sealed class HeadlessControlResolverTests
         await Assert.That(GridValueReader.ReadCellDateTime(resolved, first, "ReadyDate")).IsEqualTo(firstDateTime);
         HeadlessRuntime.Dispatch(() => { grid.ItemsSource = rows.Reverse().ToArray(); app.MainWindow.UpdateLayout(); });
         await Assert.That(GridValueReader.ReadCellText(resolved, first, "MarketProductName")).IsEqualTo(product);
+        var playbackRows = Enumerable.Range(200, 100).Select(index => new FullGridContractRow(index)).ToArray();
+        HeadlessRuntime.Dispatch(() =>
+        {
+            grid.ItemsSource = playbackRows;
+            grid.FocusedItem = playbackRows[0];
+            grid.Focus();
+            app.MainWindow.UpdateLayout();
+            grid.Dispatcher.RunJobs();
+            app.MainWindow.UpdateLayout();
+        });
+        var playbackFirst = GridRowKeyReader.Capture(resolved, 0);
+        var playbackLater = GridRowKeyReader.Capture(resolved, 99, distinctFrom: [playbackFirst]);
+        await Assert.That(GridValueReader.ReadCellText(resolved, playbackFirst, "MarketProductName")).IsEqualTo("Product 200");
+        await Assert.That(GridValueReader.ReadCellText(resolved, playbackLater, "MarketProductName")).IsEqualTo("Product 299");
     }
 
     public sealed record FullGridContractRow(int Index)
@@ -1320,6 +1402,7 @@ public sealed class HeadlessControlResolverTests
     [Arguments("reordered", 21, null)]
     [Arguments("sorted-view", 38, "ORDER-21")]
     [Arguments("sorted-view", 0, null)]
+    [Arguments("duplicate-during-capture", 0, null)]
     [NotInParallel("DesktopUi")]
     public async Task VirtualizedGridUsesOnlyProvenCurrentViewOrder(
         string scenario,
@@ -1330,7 +1413,7 @@ public sealed class HeadlessControlResolverTests
         var rows = Enumerable.Range(0, 60)
             .Select(index => new VirtualOrderRow($"ORDER-{index:D2}"))
             .ToArray();
-        HeadlessRuntime.Dispatch(() =>
+        var host = HeadlessRuntime.Dispatch(() =>
         {
             var grid = new VirtualOrdersGrid
             {
@@ -1340,7 +1423,7 @@ public sealed class HeadlessControlResolverTests
                 Height = 90
             };
             global::Avalonia.Automation.AutomationProperties.SetAutomationId(grid, "VirtualOrdersGrid");
-            var visibleRows = scenario == "prefix"
+            var visibleRows = scenario is "prefix" or "duplicate-during-capture"
                 ? rows.Take(3)
                 : new[] { rows[22], rows[21], rows[20] };
             foreach (var row in visibleRows)
@@ -1357,6 +1440,7 @@ public sealed class HeadlessControlResolverTests
             session.MainWindow.Content = grid;
             grid.Measure(new Size(240, 90));
             grid.Arrange(new Rect(0, 0, 240, 90));
+            return grid;
         });
         var catalog = new GridAutomationCatalog().Add(
             GridAutomationDefinition.ByAutomationIds(
@@ -1367,11 +1451,15 @@ public sealed class HeadlessControlResolverTests
         var gridControl = resolver.Resolve<IGridControl>(new UiControlDefinition(
             "VirtualOrdersGrid", UiControlType.Grid, "VirtualOrdersGrid"));
 
+        if (scenario == "duplicate-during-capture")
+            HeadlessRuntime.Dispatch(() => host.ItemsAfterNextRead = [.. rows, new VirtualOrderRow(rows[0].Key)]);
+
         if (expectedKey is null)
         {
             var failure = Assert.Throws<InvalidOperationException>(() =>
                 GridRowKeyReader.Capture(gridControl, position));
-            await Assert.That(failure.Message).Contains($"cannot prove the displayed position {position}");
+            await Assert.That(failure.Message).Contains(scenario == "duplicate-during-capture" ? "non-unique runtime key"
+                : $"cannot prove the displayed position {position}");
             return;
         }
 
@@ -1385,9 +1473,26 @@ public sealed class HeadlessControlResolverTests
 
     private sealed class VirtualOrdersGrid : global::Avalonia.Controls.StackPanel
     {
-        public IReadOnlyList<VirtualOrderRow> ItemsSource { get; init; } = [];
+        private IReadOnlyList<VirtualOrderRow> _items = [];
+        public IReadOnlyList<VirtualOrderRow>? ItemsAfterNextRead { get; set; }
+        public IReadOnlyList<VirtualOrderRow> ItemsSource
+        {
+            get
+            {
+                var previous = _items;
+                // Publish a new view after the initial snapshot, without depending on dispatcher timing.
+                if (ItemsAfterNextRead is { } next)
+                {
+                    _items = next;
+                    CollectionView = next;
+                    ItemsAfterNextRead = null;
+                }
+                return previous;
+            }
+            init => _items = value;
+        }
 
-        public IReadOnlyList<VirtualOrderRow>? CollectionView { get; init; }
+        public IReadOnlyList<VirtualOrderRow>? CollectionView { get; set; }
 
         public IReadOnlyList<VirtualOrderColumn> Columns { get; } =
             [new VirtualOrderColumn("Key")];

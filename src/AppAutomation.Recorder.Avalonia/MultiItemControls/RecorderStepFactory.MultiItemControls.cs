@@ -162,7 +162,7 @@ internal sealed partial class RecorderStepFactory
             definition.CaptureLocatorKind,
             FallbackToName: false,
             source.GetType().FullName ?? source.GetType().Name,
-            Warning: null);
+            Warning: null) { IsStableNameLocator = definition.CaptureLocatorKind == UiLocatorKind.Name };
         var step = new RecordedStep(
             RecordedActionKind.SetMultiItemSpinnerValue,
             descriptor,

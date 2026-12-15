@@ -91,4 +91,9 @@ public sealed record RecorderSemanticGridValueTarget(
     IReadOnlyList<RecorderSemanticGridRowCondition> RowConditions,
     string TargetColumnName);
 
-public sealed record RecorderSemanticGridRowCondition(string ColumnName, string Value);
+public sealed record RecorderSemanticGridRowCondition(string ColumnName, string Value)
+{
+    /// <summary>Marks an intentionally constant selector value that is valid across replays.</summary>
+    /// <remarks>Leave this false for values read from the selected row during recording.</remarks>
+    public bool IsFixedValue { get; init; }
+}

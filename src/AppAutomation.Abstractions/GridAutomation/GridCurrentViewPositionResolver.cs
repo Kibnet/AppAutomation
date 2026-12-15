@@ -2,6 +2,45 @@ namespace AppAutomation.Abstractions;
 
 internal static class GridCurrentViewPositionResolver
 {
+    internal static IReadOnlyDictionary<object, double> ReadVisiblePositions(
+        IReadOnlyList<object?> rows,
+        IEnumerable<(object Context, double Y, double Height)> visibleContexts,
+        string rowPath)
+    {
+        var knownRows = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var positions = new Dictionary<object, double>(ReferenceEqualityComparer.Instance);
+        foreach (var row in rows)
+        {
+            if (row is null || !knownRows.Add(row)) return positions;
+        }
+
+        var rowBounds = new Dictionary<object, (double Top, double Bottom)>(ReferenceEqualityComparer.Instance);
+        var cellContexts = new List<(object Row, double Top)>();
+        foreach (var (context, y, height) in visibleContexts)
+        {
+            if (knownRows.Contains(context))
+            {
+                rowBounds[context] = rowBounds.TryGetValue(context, out var current)
+                    ? (Math.Min(y, current.Top), Math.Max(y + height, current.Bottom))
+                    : (y, y + height);
+            }
+            else if (GridPropertyValueReader.TryReadPath(context, rowPath, out var item)
+                && item is not null && knownRows.Contains(item))
+                cellContexts.Add((item, y));
+        }
+
+        foreach (var (row, bounds) in rowBounds) positions.Add(row, bounds.Top);
+        foreach (var (row, top) in cellContexts)
+        {
+            // Recycled containers can show a current row while cached cell contexts still point
+            // at a previous row. Use cell metadata only in slots without direct row evidence.
+            if (!rowBounds.ContainsKey(row) && !rowBounds.Values.Any(bounds => top >= bounds.Top && top < bounds.Bottom)
+                && (!positions.TryGetValue(row, out var currentY) || top < currentY))
+                positions[row] = top;
+        }
+        return positions;
+    }
+
     public static int? FindPosition(
         IReadOnlyList<object?> viewItems,
         IReadOnlyDictionary<object, double> visiblePositions,
@@ -17,7 +56,7 @@ internal static class GridCurrentViewPositionResolver
         return indexes.TryGetValue(selectedItem, out var index) ? index : null;
     }
 
-    public static object? FindItemAtPosition(
+    public static (object? Item, bool IsVisible) FindItemAtPosition(
         IReadOnlyList<object?> viewItems,
         IReadOnlyDictionary<object, double> visiblePositions,
         int position,
@@ -27,9 +66,8 @@ internal static class GridCurrentViewPositionResolver
             && TryValidate(viewItems, visiblePositions, hasAuthoritativeView, out _, out var provenCount)
             && position < provenCount
             && viewItems[position] is { } item
-            && visiblePositions.ContainsKey(item)
-                ? item
-                : null;
+                ? (item, visiblePositions.ContainsKey(item))
+                : default;
     }
 
     private static bool TryValidate(

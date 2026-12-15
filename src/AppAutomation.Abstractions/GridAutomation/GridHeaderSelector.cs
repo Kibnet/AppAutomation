@@ -79,12 +79,34 @@ public interface IGridHeaderValueControl : IGridControl
     GridHeaderSelector CaptureFirstGroup(IReadOnlyList<string> fields, int timeoutMs = 5000,
         GridHeaderContextDefinition? context = null) =>
         throw new NotSupportedException($"Grid '{AutomationId}' does not support capturing an available group.");
+
+    GridHeaderSelector CaptureGroupAt(IReadOnlyList<string> fields, int position, int expectedCount,
+        int timeoutMs = 5000, GridHeaderContextDefinition? context = null) =>
+        throw new NotSupportedException($"Grid '{AutomationId}' does not expose an ordered group view.");
 }
 
 /// <summary>Captures an available group's complete address without recording its business values.</summary>
 public static class GridHeaderKeyReader
 {
     public static GridHeaderSelector CaptureFirst(IGridControl grid, IReadOnlyList<string> fields, int timeoutMs = 5000)
+        => CaptureCore(grid, fields, timeoutMs, static (headers, path, budget) => headers.CaptureFirstGroup(path, budget));
+
+    /// <summary>Captures a group by zero-based position in the available groups with this field path, from the verified start of the view.</summary>
+    public static GridHeaderSelector Capture(IGridControl grid, IReadOnlyList<string> fields, int position, int expectedCount,
+        IReadOnlyList<GridHeaderSelector>? distinctFrom = null, int timeoutMs = 5000)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(expectedCount);
+        ArgumentOutOfRangeException.ThrowIfNegative(position);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(position, expectedCount);
+        var captured = CaptureCore(grid, fields, timeoutMs,
+            (headers, path, budget) => headers.CaptureGroupAt(path, position, expectedCount, budget));
+        if (distinctFrom?.Contains(captured) == true)
+            throw new InvalidOperationException($"Grid '{grid.AutomationId}' resolved different recorded groups to the same header.");
+        return captured;
+    }
+
+    private static GridHeaderSelector CaptureCore(IGridControl grid, IReadOnlyList<string> fields, int timeoutMs,
+        Func<IGridHeaderValueControl, IReadOnlyList<string>, int, GridHeaderSelector> capture)
     {
         ArgumentNullException.ThrowIfNull(grid);
         ArgumentNullException.ThrowIfNull(fields);
@@ -93,7 +115,7 @@ public static class GridHeaderKeyReader
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(timeoutMs);
         var fieldPath = fields.ToArray();
         var captured = grid is IGridHeaderValueControl headers
-            ? headers.CaptureFirstGroup(fieldPath, timeoutMs)
+            ? capture(headers, fieldPath, timeoutMs)
             : throw new NotSupportedException($"Grid '{grid.AutomationId}' does not expose group metadata.");
         if (captured.Kind != GridHeaderKind.Group
             || !captured.Path.Select(static part => part.Name).SequenceEqual(fieldPath, StringComparer.Ordinal))
