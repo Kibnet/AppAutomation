@@ -849,20 +849,6 @@ public sealed class FlaUiControlResolverTests
     }
 
     [Test]
-    public async Task MultiSelectVisibleSelectionSkipsTraversalOnlyWhenSelectionIsComplete()
-    {
-        using (Assert.Multiple())
-        {
-            await Assert.That(FlaUiMultiSelectItemProjections.CanUseVisibleSelection(
-                ["Target"], ["Other", "Target"], ["Other"])).IsTrue();
-            await Assert.That(FlaUiMultiSelectItemProjections.CanUseVisibleSelection(
-                ["Target"], ["Other", "Target"], ["Hidden selection"])).IsFalse();
-            await Assert.That(FlaUiMultiSelectItemProjections.CanUseVisibleSelection(
-                ["Hidden target"], ["Other", "Target"], [])).IsFalse();
-        }
-    }
-
-    [Test]
     [Arguments(false, false)]
     [Arguments(true, false)]
     [Arguments(true, true)]
@@ -1054,9 +1040,10 @@ public sealed class FlaUiControlResolverTests
                 UiLocatorKind.AutomationId,
                 FallbackToName: false));
             items.SetSelectedItems(["Alpha"]);
+            await Assert.That(items.SelectedItems).IsEquivalentTo(["Alpha"]);
 
-            await Assert.That(() => items.SetSelectedItems(["Beta", "Missing"]))
-                .Throws<InvalidOperationException>();
+            var failure = Assert.Throws<InvalidOperationException>(() => items.SetSelectedItems(["Beta", "Missing"]));
+            await Assert.That(failure.Message).Contains("Multi-select items were not found: [Missing]");
             await Assert.That(items.SelectedItems).IsEquivalentTo(["Alpha"]);
         }
         finally

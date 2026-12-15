@@ -70,15 +70,6 @@ internal static class FlaUiMultiSelectItemProjections
         return selectableTexts.All(text => !checkBoxSet.Contains(text));
     }
 
-    internal static bool CanUseVisibleSelection(
-        IReadOnlyCollection<string> requestedTexts,
-        IReadOnlyCollection<string> visibleTexts,
-        IReadOnlyCollection<string> selectedTexts)
-    {
-        var visible = visibleTexts.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return requestedTexts.All(visible.Contains) && selectedTexts.All(visible.Contains);
-    }
-
     internal static void ValidateRequestedItems(IEnumerable<string> availableTexts, IReadOnlySet<string> requestedTexts)
     {
         var matched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

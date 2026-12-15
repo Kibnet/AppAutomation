@@ -1770,10 +1770,8 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                 if (_immediateFilter && visibleCheckBoxes.Length == 0 && ReadSingleSelection() is { } selected)
                     return selected;
 
-                var checkBoxItems = _lastItems is null && TryReadCompleteVisibleSelection(visibleCheckBoxes, out _)
-                    ? visibleCheckBoxes.Select(static item => new MultiSelectItemSnapshot(
-                        item.Text, item.Control.IsChecked == true)).ToArray()
-                    : GetItems(visibleCheckBoxes, descendants);
+                // UIA Selection and the checkboxes can both omit selected rows outside the viewport.
+                var checkBoxItems = GetItems(visibleCheckBoxes, descendants);
                 var selectableItems = ReadSelectableItems(descendants);
                 return FlaUiMultiSelectItemProjections.PreferSelectableItems(
                     checkBoxItems.Select(static item => item.Text).ToArray(),
@@ -2148,34 +2146,6 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             return ReadSingleRenderedCaption(item)
                 ?? (parent is null ? null : ReadSingleRenderedCaption(parent))
                 ?? ReadAutomationElementText(item);
-        }
-
-        private bool TryReadCompleteVisibleSelection(
-            IReadOnlyCollection<MultiSelectCheckBox> visible,
-            out string[] selectedTexts)
-        {
-            selectedTexts = [];
-            if (!Inner.Patterns.Selection.IsSupported
-                || !Inner.Patterns.Selection.Pattern.CanSelectMultiple.ValueOrDefault)
-            {
-                return false;
-            }
-
-            var selected = TryRead(() => Inner.Patterns.Selection.Pattern.Selection.Value);
-            if (selected is null)
-            {
-                return false;
-            }
-
-            selectedTexts = selected.Select(ReadAutomationElementText)
-                .Select(static text => text?.Trim() ?? string.Empty)
-                .ToArray();
-            return selectedTexts.All(static text => !string.IsNullOrWhiteSpace(text))
-                && selectedTexts.OrderBy(text => text, StringComparer.OrdinalIgnoreCase).SequenceEqual(
-                    visible.Where(item => item.Control.IsChecked == true).Select(item => item.Text)
-                        .OrderBy(text => text, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase)
-                && FlaUiMultiSelectItemProjections.CanUseVisibleSelection(
-                    [], visible.Select(static item => item.Text).ToArray(), selectedTexts);
         }
 
         private static FlaUiMultiSelectScroll? FindMultiSelectScroll(AutomationElement root, AutomationElement[] descendants)
