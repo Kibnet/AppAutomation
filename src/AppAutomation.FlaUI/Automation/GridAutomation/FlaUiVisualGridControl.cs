@@ -4355,20 +4355,27 @@ public sealed partial class FlaUiControlResolver
             return directPatterns.FirstOrDefault();
         }
 
-        private GridScrollState FindGridScrollState(bool includeNavigationControls = true)
+        private GridScrollState FindGridScrollState(bool includeNavigationControls = true) =>
+            ReadGridScrollState(FindGridRoot(), includeNavigationControls);
+
+        private GridScrollState ReadGridScrollState(AutomationElement? root, bool includeNavigationControls,
+            bool requireViewportEvidence = false)
         {
-            var root = FindGridRoot();
             // Reuse one descendant list within this read, but never across viewport changes.
-            var descendants = root is null
-                ? Array.Empty<AutomationElement>()
-                : TryRead(() => root.FindAllDescendants(includeNavigationControls
+            AutomationElement[] descendants = [];
+            if (root is not null)
+            {
+                ConditionBase condition = includeNavigationControls
                     ? new OrCondition(
                         new PropertyCondition(root.Automation.PropertyLibrary.PatternAvailability.IsScrollPatternAvailable, true),
                         root.Automation.ConditionFactory.ByControlType(ControlType.ScrollBar),
                         root.Automation.ConditionFactory.ByControlType(ControlType.Button))
                     : new OrCondition(
                         new PropertyCondition(root.Automation.PropertyLibrary.PatternAvailability.IsScrollPatternAvailable, true),
-                        root.Automation.ConditionFactory.ByControlType(ControlType.ScrollBar)))) ?? [];
+                        root.Automation.ConditionFactory.ByControlType(ControlType.ScrollBar));
+                descendants = requireViewportEvidence ? root.FindAllDescendants(condition)
+                    : TryRead(() => root.FindAllDescendants(condition)) ?? [];
+            }
             var scrollPattern = root is null ? null : TryReadVerticalScrollPattern(root);
             AutomationElement? scrollBar = null;
             IRangeValuePattern? range = null;
@@ -4379,6 +4386,7 @@ public sealed partial class FlaUiControlResolver
 
             foreach (var candidate in descendants)
             {
+                if (requireViewportEvidence && !BelongsToGrid(candidate, root!, excludeRowContents: true)) continue;
                 scrollPattern ??= TryReadVerticalScrollPattern(candidate);
                 var controlType = TryRead(() => candidate.ControlType);
                 if (controlType == ControlType.ScrollBar)

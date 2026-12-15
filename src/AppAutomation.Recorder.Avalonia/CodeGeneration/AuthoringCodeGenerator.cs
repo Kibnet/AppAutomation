@@ -140,7 +140,7 @@ internal sealed class AuthoringCodeGenerator
             .ThenByDescending(static candidate => File.GetLastWriteTimeUtc(candidate.FilePath))
             .ThenBy(static candidate => candidate.FilePath, StringComparer.OrdinalIgnoreCase)
             .First();
-        var graphValidation = RecorderScenarioGraphValidator.Validate(recovery.State.Steps);
+        var graphValidation = RecorderScenarioGraphValidator.ValidateForRecovery(recovery.State.Steps);
         if (!graphValidation.Success)
         {
             return Task.FromResult(RecorderAutosaveRestoreResult.Failed(

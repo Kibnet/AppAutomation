@@ -5,7 +5,8 @@ namespace AppAutomation.Abstractions;
 
 internal sealed record GridHeaderNode(object Source, double Top, string? Text,
     string? RuntimeAddress = null, string? RuntimeText = null);
-internal sealed record GridHeaderMetadata(object Source, GridHeaderSelector? Selector, string? Text, string? Error);
+internal sealed record GridHeaderMetadata(object Source, GridHeaderSelector? Selector, string? Text, string? Error,
+    double Top = double.NaN);
 
 /// <summary>Общий разбор публичных метаданных: visual handles не переживают один обход.</summary>
 internal static class GridHeaderMetadataReader
@@ -40,7 +41,7 @@ internal static class GridHeaderMetadataReader
             {
                 if (GridHeaderSelector.FromAutomationValue(node.RuntimeAddress) is { } address)
                 {
-                    result.Add(new(node.Source, address, node.RuntimeText, null));
+                    result.Add(new(node.Source, address, node.RuntimeText, null, node.Top));
                     groupPath.Clear();
                     previousGroupTop = null;
                     continue;
@@ -64,7 +65,7 @@ internal static class GridHeaderMetadataReader
             if (Read(node.Source, "DataContext") is { } group && viewPaths.TryGetValue(group, out var viewPath))
             {
                 result.Add(new(node.Source, new(GridHeaderKind.Group, viewPath),
-                    Read(node.Source, context.GroupTextPath) as string ?? node.Text, null));
+                    Read(node.Source, context.GroupTextPath) as string ?? node.Text, null, node.Top));
                 continue;
             }
             if (TryGroup(node.Source, context, out var part, out var text, out var level))
@@ -103,7 +104,7 @@ internal static class GridHeaderMetadataReader
                     selector = new(GridHeaderKind.Group, groupPath);
                 }
                 previousGroupTop = node.Top;
-                result.Add(new(node.Source, selector, text ?? node.Text, error));
+                result.Add(new(node.Source, selector, text ?? node.Text, error, node.Top));
                 continue;
             }
 
@@ -152,14 +153,45 @@ internal static class GridHeaderMetadataReader
 
     public static GridHeaderSelector? FirstGroup(IReadOnlyList<GridHeaderMetadata> headers, IReadOnlyList<string> fields, string grid)
     {
-        var first = headers.FirstOrDefault(header => header.Selector is { Kind: GridHeaderKind.Group } selector
-            && selector.Path.Select(static part => part.Name).SequenceEqual(fields, StringComparer.Ordinal));
+        var first = GroupsWithPath(headers, fields).FirstOrDefault();
         if (first?.Selector is not { } address)
         {
             return null;
         }
         _ = ResolveText(headers, address, grid);
         return address;
+    }
+
+    private static IEnumerable<GridHeaderMetadata> GroupsWithPath(IEnumerable<GridHeaderMetadata> headers, IReadOnlyList<string> fields) =>
+        headers.Where(header => header.Selector is { Kind: GridHeaderKind.Group } selector
+            && selector.Path.Select(static part => part.Name).SequenceEqual(fields, StringComparer.Ordinal));
+
+    public static GridHeaderMetadata[] OrderedGroups(IReadOnlyList<GridHeaderMetadata> headers, IReadOnlyList<string> fields, string grid)
+    {
+        var groups = GroupsWithPath(headers, fields).OrderBy(static header => header.Top).ToArray();
+        if (groups.Select(static header => header.Selector).Distinct().Count() != groups.Length
+            || groups.Length > 1 && (groups.Any(static header => !double.IsFinite(header.Top))
+                || groups.Select(static header => header.Top).Distinct().Count() != groups.Length))
+            throw new InvalidOperationException($"Grid '{grid}' does not expose unique, ordered groups for '{string.Join(" / ", fields)}'.");
+        return groups;
+    }
+
+    public static GridHeaderSelector? GroupAt(IReadOnlyList<GridHeaderMetadata> headers, IReadOnlyList<string> fields,
+        int position, int expectedCount, string grid)
+    {
+        var groups = OrderedGroups(headers, fields, grid);
+        if (groups.Length > expectedCount)
+            throw new InvalidOperationException($"Grid '{grid}' expected {expectedCount} available group(s) for '{string.Join(" / ", fields)}', but found {groups.Length}.");
+        if (groups.Length < expectedCount) return null;
+        var address = groups[position].Selector!;
+        _ = ResolveText(headers, address, grid);
+        return address;
+    }
+
+    public static void RequireLeadingViewport(bool atStart, string grid)
+    {
+        if (!atStart)
+            throw new InvalidOperationException($"Grid '{grid}' is not at a proven start of its group view. Scroll to the top before capturing a relative group.");
     }
 
     public static string ResolveText(IReadOnlyList<GridHeaderMetadata> headers, GridHeaderSelector selector, string grid)

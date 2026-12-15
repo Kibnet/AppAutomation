@@ -1,3 +1,5 @@
+using AppAutomation.Abstractions;
+
 namespace AppAutomation.Recorder.Avalonia;
 
 internal sealed record RecorderScenarioGraphValidationResult(
@@ -42,7 +44,15 @@ internal sealed record RecorderScenarioGraphValidationResult(
 
 internal static class RecorderScenarioGraphValidator
 {
-    public static RecorderScenarioGraphValidationResult Validate(IReadOnlyList<RecordedStep> steps)
+    public static RecorderScenarioGraphValidationResult Validate(IReadOnlyList<RecordedStep> steps) =>
+        Validate(steps, requireCaptureAddresses: true);
+
+    // Older drafts may need new capture addresses. Check their structure before opening them,
+    // then let the journal show the repairable address errors without generating executable steps.
+    public static RecorderScenarioGraphValidationResult ValidateForRecovery(IReadOnlyList<RecordedStep> steps) =>
+        Validate(steps, requireCaptureAddresses: false);
+
+    private static RecorderScenarioGraphValidationResult Validate(IReadOnlyList<RecordedStep> steps, bool requireCaptureAddresses)
     {
         ArgumentNullException.ThrowIfNull(steps);
 
@@ -57,6 +67,8 @@ internal static class RecorderScenarioGraphValidator
         var stepErrors = new Dictionary<Guid, string>();
         var rowValueSources = new Dictionary<RecorderGridRowValueReference, RecordedStep>();
         var tableRowAnchors = new Dictionary<Guid, RecordedStep>();
+        var valueCaptureRows = new List<RecordedStep>();
+        var groupAnchors = new HashSet<(UiLocatorKind Kind, string Locator, GridHeaderSelector Header)>();
 
         for (var index = 0; index < steps.Count; index++)
         {
@@ -97,14 +109,36 @@ internal static class RecorderScenarioGraphValidator
                 continue;
             }
 
+            var establishesRow = RecorderValueCaptureAddress.DefinesRowAnchor(step);
+            var validateCaptureAddress = requireCaptureAddresses && RecorderValueCaptureAddress.RequiresReplayAddress(step);
+            if (validateCaptureAddress)
+            {
+                if (step.Control.LocatorKind == AppAutomation.Abstractions.UiLocatorKind.Name && !step.Control.IsStableNameLocator)
+                {
+                    stepErrors[step.StepId] = "The value source uses an unconfigured display name. Choose a control with an AutomationId or configure its stable Name locator.";
+                    continue;
+                }
+                if (step.GridHeader is { Kind: GridHeaderKind.Group } group
+                    && step.GridGroupPosition is not { IsProven: true }
+                    && !groupAnchors.Contains(GroupKey(step, group)))
+                {
+                    stepErrors[step.StepId] = "The selected group's position is not proven from the start of the grid. Scroll to the top or narrow the grid, then choose the header again.";
+                    continue;
+                }
+            }
+
             var objectRows = new[] { (step.Control, step.GridRowConditions) }
                 .Concat((step.GridSelectedRows ?? []).Select(row => (step.Control, (IReadOnlyList<RecordedGridRowCondition>?)row.Conditions)))
                 .Concat((step.NumericExpectedExpression?.Operands() ?? [])
                     .Where(static operand => operand.Control is not null && operand.GridValueReference is not null)
                     .Select(operand => (operand.Control!, (IReadOnlyList<RecordedGridRowCondition>?)operand.GridValueReference!.RowConditions)));
             if (objectRows.Any(target => target.Item2?.Any(static condition => condition.IsObjectKey) == true
-                && !(step.GridRowSourceMode == RecorderGridRowSourceMode.CurrentTableRow
+                && !(establishesRow
                     && ReferenceEquals(target.Item2, step.GridRowConditions))
+                && !valueCaptureRows.Any(anchor =>
+                    anchor.Control.LocatorKind == target.Item1.LocatorKind
+                    && string.Equals(anchor.Control.LocatorValue, target.Item1.LocatorValue, StringComparison.Ordinal)
+                    && RecorderValueCaptureAddress.SameRow(anchor.GridRowConditions!, target.Item2))
                 && !tableRowAnchors.Values.Any(anchor =>
                     anchor.Control.LocatorKind == target.Item1.LocatorKind
                     && string.Equals(anchor.Control.LocatorValue, target.Item1.LocatorValue, StringComparison.Ordinal)
@@ -124,6 +158,18 @@ internal static class RecorderScenarioGraphValidator
             if (!rowReferenceValidation.IsValid)
             {
                 stepErrors[step.StepId] = rowReferenceValidation.Error;
+                continue;
+            }
+
+            if (validateCaptureAddress
+                && step.GridRowConditions is { Count: > 0 } conditions
+                && !conditions.Any(static condition => condition.IsObjectKey)
+                && step.GridRowAnchorCheckpointId is null && !establishesRow
+                && !conditions.All(RecorderValueCaptureAddress.HasBoundKey)
+                && (conditions.Any(RecorderValueCaptureAddress.HasBoundKey)
+                    || !valueCaptureRows.Any(anchor => RecorderValueCaptureAddress.MatchesRow(step, anchor))))
+            {
+                stepErrors[step.StepId] = "The value has no replay-time row address. Choose a proven current table row, explicitly allow any available row, reuse a captured row, or bind every key column to a variable or an intentional fixed value.";
                 continue;
             }
 
@@ -170,6 +216,8 @@ internal static class RecorderScenarioGraphValidator
                 }
                 else
                 {
+                    RememberGroupAnchor(step);
+                    if (establishesRow) valueCaptureRows.Add(step);
                     rowValueSources.Add(
                         new RecorderGridRowValueReference(
                             RecorderGridRowValueSourceKind.CopiedValue,
@@ -206,6 +254,8 @@ internal static class RecorderScenarioGraphValidator
                 }
                 else
                 {
+                    RememberGroupAnchor(step);
+                    if (establishesRow) valueCaptureRows.Add(step);
                     if (step.NumericType is { } numericType)
                     {
                         checkpointNumericTypes.Add(step.CheckpointId!.Value, numericType);
@@ -223,6 +273,8 @@ internal static class RecorderScenarioGraphValidator
 
                 continue;
             }
+
+            if (establishesRow) valueCaptureRows.Add(step);
 
             if (step.ActionKind != RecordedActionKind.AssertValue)
             {
@@ -246,6 +298,7 @@ internal static class RecorderScenarioGraphValidator
             {
                 stepErrors[step.StepId] = assertionValidation.Error;
             }
+            else RememberGroupAnchor(step);
         }
 
         var generatedValueSeriesVariable = generatedValueVariables.Count == 0
@@ -264,6 +317,15 @@ internal static class RecorderScenarioGraphValidator
                 copiedValueVariables,
                 generatedValueSeriesVariable,
                 stepErrors);
+
+        void RememberGroupAnchor(RecordedStep step)
+        {
+            if (step.GridGroupPosition is { IsProven: true } && step.GridHeader is { Kind: GridHeaderKind.Group } header)
+                groupAnchors.Add(GroupKey(step, header));
+        }
+
+        static (UiLocatorKind, string, GridHeaderSelector) GroupKey(RecordedStep step, GridHeaderSelector header) =>
+            (step.Control.LocatorKind, step.Control.LocatorValue, header);
     }
 
     private static RecorderGraphStepValidationResult ValidateGridRowReferences(
@@ -326,19 +388,15 @@ internal static class RecorderScenarioGraphValidator
         int index,
         IReadOnlyDictionary<Guid, RecordedStep> anchors)
     {
-        if (step.GridRowSourceMode == RecorderGridRowSourceMode.CurrentTableRow)
+        if (step.GridRowSourceMode is RecorderGridRowSourceMode.CurrentTableRow or RecorderGridRowSourceMode.AnyAvailableRow)
         {
-            if (step.ActionKind != RecordedActionKind.CaptureCheckpoint
+            if (!RecorderValueCaptureAddress.DefinesRowAnchor(step)
                 || step.Control.ControlType != AppAutomation.Abstractions.UiControlType.Grid
-                || step.CheckpointId is null
-                || step.GridCapturedRowPosition is not >= 0
-                || step.GridRowConditions is not { Count: > 0 }
-                || string.IsNullOrWhiteSpace(step.GridTargetColumnName)
-                || step.GridRowConditions.Any(static condition => condition.ValueReference is not null))
+                || string.IsNullOrWhiteSpace(step.GridTargetColumnName))
             {
                 return RecorderGraphStepValidationResult.Invalid(
-                    $"Grid step {index + 1} needs a captured logical row position and a configured stable key "
-                    + "for Current table row mode.");
+                    $"Grid step {index + 1} needs a supported runtime row source and a configured stable key. "
+                    + "Current table row requires a captured logical row position.");
             }
         }
 
@@ -366,7 +424,7 @@ internal static class RecorderScenarioGraphValidator
                 || conditions.Where((condition, conditionIndex) =>
                     !string.Equals(condition.ColumnName, sourceConditions[conditionIndex].ColumnName, StringComparison.Ordinal)
                     || !string.Equals(condition.Value, sourceConditions[conditionIndex].Value, StringComparison.Ordinal)
-                    || condition.ValueReference is not null).Any())
+                    || RecorderValueCaptureAddress.HasBoundKey(condition)).Any())
             {
                 return RecorderGraphStepValidationResult.Invalid(
                     $"Grid step {index + 1} references a missing, later or different table-row checkpoint.");

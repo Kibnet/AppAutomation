@@ -150,8 +150,8 @@ internal static class RecorderStepEditService
             supportsCalculatedExpectedValue)
         {
             GridRowSourceMode = step.GridRowSourceMode,
-            GridCapturedRowPosition = step.GridCapturedRowPosition
-                ?? (step.RowIndex is >= 0 ? step.RowIndex : null),
+            CanCaptureGridRowKey = step.CanCaptureGridRowKey,
+            GridCapturedRowPosition = step.GridCapturedRowPosition,
             CanConvertTextCheckpointToNumber = step.ActionKind == RecordedActionKind.CaptureCheckpoint
                 && CanConvertTextCheckpointToNumber(step),
             NumericType = step.NumericType,
@@ -292,8 +292,11 @@ internal static class RecorderStepEditService
             SecondDateValue = draft.SecondDateValue,
             TimeValue = draft.TimeValue,
             StringValues = draft.StringValues?.ToArray(),
-            GridRowConditions = draft.GridRowConditions?.ToArray(),
+            GridRowConditions = ResolveEditedRowConditions(source, draft),
             GridRowSourceMode = draft.GridRowSourceMode,
+            GridRowAnchorCheckpointId = draft.GridRowSourceMode != RecorderGridRowSourceMode.RecordedStableKey
+                || draft.GridRowConditions?.Any(RecorderValueCaptureAddress.HasBoundKey) == true
+                    ? null : target.GridRowAnchorCheckpointId,
             GridCapturedRowPosition = draft.GridCapturedRowPosition,
             DateExpression = RecorderValueCodec.NormalizeDateExpression(draft.DateExpression),
             SecondDateExpression = RecorderValueCodec.NormalizeDateExpression(draft.SecondDateExpression)
@@ -380,6 +383,18 @@ internal static class RecorderStepEditService
         return true;
     }
 
+    private static RecordedGridRowCondition[]? ResolveEditedRowConditions(RecordedStep source, RecorderStepEditDraft draft)
+    {
+        var conditions = draft.GridRowConditions;
+        // Explicitly changing the row source back to its recorded key is not the automatic fallback.
+        return draft.RetargetPrototype is null && RecorderValueCaptureAddress.RequiresReplayAddress(source)
+            && source.GridRowSourceMode != RecorderGridRowSourceMode.RecordedStableKey
+            && draft.GridRowSourceMode == RecorderGridRowSourceMode.RecordedStableKey
+            && conditions is { Count: > 0 } && conditions.All(static part => part.ValueReference is null && !part.IsObjectKey)
+                ? conditions.Select(static part => part with { IsFixedValue = true }).ToArray()
+                : conditions?.ToArray();
+    }
+
     public static RecorderStepEditDraft RetargetDraft(
         RecorderStepEditDraft draft,
         RecorderSemanticValueSnapshot snapshot)
@@ -404,8 +419,9 @@ internal static class RecorderStepEditService
             GridRowConditions = prototype.GridRowConditions,
             GridTargetColumnName = prototype.GridTargetColumnName,
             GridCapturedRowPosition = rowPosition,
+            CanCaptureGridRowKey = prototype.CanCaptureGridRowKey,
             GridRowSourceMode = rowPosition is >= 0
-                && draft.GridRowSourceMode == RecorderGridRowSourceMode.CurrentTableRow
+                && RecorderValueCaptureAddress.RequiresReplayAddress(prototype with { ActionKind = draft.ActionKind })
                     ? RecorderGridRowSourceMode.CurrentTableRow
                     : prototype.GridRowSourceMode,
             RetargetPrototype = prototype,
@@ -489,6 +505,7 @@ internal static class RecorderStepEditService
             GridTargetColumnName = prototype.GridTargetColumnName,
             GridHeader = prototype.GridHeader,
             CapturedDisplayText = prototype.CapturedDisplayText,
+            GridGroupPosition = prototype.GridGroupPosition,
             GridCapturedRowPosition = prototype.GridCapturedRowPosition,
             CanCaptureGridRowKey = prototype.CanCaptureGridRowKey,
             GridRowSourceMode = prototype.GridRowSourceMode,

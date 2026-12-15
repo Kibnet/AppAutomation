@@ -126,7 +126,8 @@ internal sealed class RecorderSelectorResolver
         var effectiveControlType = controlType;
         var effectiveFallbackToName = locatorKind == UiLocatorKind.Name;
         var effectiveWarning = warning;
-        if (TryResolveControlHint(locatorValue, locatorKind, out var hint))
+        var hasHint = TryResolveControlHint(locatorValue, locatorKind, out var hint);
+        if (hasHint)
         {
             if (hint.TargetControlType is { } targetControlType)
             {
@@ -155,7 +156,11 @@ internal sealed class RecorderSelectorResolver
                 locatorKind,
                 effectiveFallbackToName,
                 control.GetType().FullName ?? control.GetType().Name,
-                effectiveWarning),
+                effectiveWarning)
+            {
+                IsStableNameLocator = locatorKind == UiLocatorKind.Name
+                    && (hasHint || string.Equals(control.Name, locatorValue, StringComparison.Ordinal))
+            },
             message: validation.Message,
             validationStatus: validation.Status,
             validationMessage: validation.Message,
@@ -202,7 +207,8 @@ internal sealed class RecorderSelectorResolver
                     || isConfiguredSingleSelect
                     || isConfiguredTextBoxProxy
                     ? warning
-                    : CombineMessage(warning, aliasMessage)),
+                    : CombineMessage(warning, aliasMessage))
+            { IsStableNameLocator = alias.TargetLocatorKind == UiLocatorKind.Name },
             message: validation.Message ?? aliasMessage,
             validationStatus: validation.Status,
             validationMessage: validation.Message,
@@ -223,6 +229,29 @@ internal sealed class RecorderSelectorResolver
             validation.Status,
             validation.Message,
             validation.CanPersist);
+    }
+
+    internal RecordedStep ConfirmRestoredValueName(RecordedStep step)
+    {
+        var control = step.Control;
+        if (!RecorderValueCaptureAddress.RequiresReplayAddress(step)
+            || control.LocatorKind != UiLocatorKind.Name || control.IsStableNameLocator)
+            return step;
+
+        var configured = TryResolveControlHint(control.LocatorValue, UiLocatorKind.Name, out var hint)
+                && (hint.TargetControlType is null || hint.TargetControlType == control.ControlType)
+            || _options.LocatorAliases.Any(alias => alias.TargetControlType == control.ControlType
+                && Matches(alias.TargetLocatorValue, alias.TargetLocatorKind))
+            || (control.ControlType is UiControlType.Grid or UiControlType.DataGridView
+                && _options.EnumerateGridHints().Any(grid => Matches(grid.TargetLocatorValue, grid.TargetLocatorKind)))
+            || (control.ControlType == UiControlType.MultiItemControlCollection
+                && _options.MultiItemControls.Any(collection => Matches(collection.CaptureLocatorValue, collection.CaptureLocatorKind)));
+        var proven = configured || (ResolveExisting(control) is { CanPersist: true, MatchedControl: { } source }
+            && string.Equals(source.Name, control.LocatorValue, StringComparison.Ordinal));
+        return proven ? step with { Control = control with { IsStableNameLocator = true } } : step;
+
+        bool Matches(string locator, UiLocatorKind kind) =>
+            kind == UiLocatorKind.Name && string.Equals(locator.Trim(), control.LocatorValue, StringComparison.Ordinal);
     }
 
     internal ExistingControlResolutionResult ResolveExisting(RecordedStep step, Control? source = null)

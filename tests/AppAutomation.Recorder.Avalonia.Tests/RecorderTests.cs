@@ -1006,9 +1006,13 @@ public sealed class RecorderTests
     }
 
     [Test]
-    public async Task TryCreateGridActionStep_WithConfiguredHints_CapturesGridUserActions()
+    [Arguments(UiLocatorKind.AutomationId)]
+    [Arguments(UiLocatorKind.Name)]
+    public async Task TryCreateGridActionStep_WithConfiguredHints_CapturesGridUserActions(UiLocatorKind copyTargetKind)
     {
         var options = CreateEremexGridActionOptions();
+        var copyHint = options.GridActionHints.Single(static hint => hint.ActionKind == RecorderGridUserActionKind.CopyCell);
+        options.GridActionHints[options.GridActionHints.IndexOf(copyHint)] = copyHint with { TargetGridLocatorKind = copyTargetKind };
         var root = new StackPanel();
         var rows = CreateEremexRows();
         var eremexVisualControl = new RecorderGridHost { ItemsSource = rows };
@@ -1020,6 +1024,7 @@ public sealed class RecorderTests
         var exportButton = new Button { Content = "Export" };
         AutomationProperties.SetAutomationId(eremexVisualControl, "EremexDemoDataGridControl");
         AutomationProperties.SetAutomationId(bridge, "EremexDemoDataGridAutomationBridge");
+        AutomationProperties.SetName(bridge, "EremexDemoDataGridAutomationBridge");
         AutomationProperties.SetAutomationId(openCell, "EremexDemoDataGridAutomationBridge_Row2_Cell0");
         AutomationProperties.SetAutomationId(copyCell, "EremexDemoDataGridAutomationBridge_Row2_Cell1");
         AutomationProperties.SetAutomationId(header, "EremexDemoDataGridAutomationBridge_HeaderValue");
@@ -1058,6 +1063,9 @@ public sealed class RecorderTests
             await Assert.That(copyResult.Step!.ActionKind).IsEqualTo(RecordedActionKind.CopyGridCell);
             await Assert.That(copyResult.Step.RowIndex).IsEqualTo(2);
             await Assert.That(copyResult.Step.ColumnIndex).IsEqualTo(1);
+            await Assert.That(copyResult.Step.Control.LocatorKind).IsEqualTo(copyTargetKind);
+            var copyGraph = RecorderScenarioGraphValidator.Validate([copyResult.Step]);
+            await Assert.That(copyGraph.Success).IsTrue().Because(copyGraph.Error ?? "The configured grid target must be valid.");
 
             await Assert.That(exportResult.Success).IsEqualTo(true);
             await Assert.That(exportResult.Step!.ActionKind).IsEqualTo(RecordedActionKind.ExportGrid);

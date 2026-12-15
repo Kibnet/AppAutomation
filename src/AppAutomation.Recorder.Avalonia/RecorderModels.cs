@@ -423,7 +423,10 @@ internal sealed record RecordedControlDescriptor(
     UiLocatorKind LocatorKind,
     bool FallbackToName,
     string AvaloniaTypeName,
-    string? Warning);
+    string? Warning)
+{
+    public bool IsStableNameLocator { get; init; }
+}
 
 internal enum RecorderDateReferenceKind
 {
@@ -587,6 +590,8 @@ internal sealed record RecordedStep(
 
     public GridHeaderSelector? GridHeader { get; init; }
 
+    public RecorderGridGroupPosition? GridGroupPosition { get; init; }
+
     public TextValueTransform? TextTransform { get; init; }
 
     public string? CapturedDisplayText { get; init; }
@@ -612,7 +617,13 @@ internal sealed record RecordedStep(
 internal enum RecorderGridRowSourceMode
 {
     RecordedStableKey = 0,
-    CurrentTableRow = 1
+    CurrentTableRow = 1,
+    AnyAvailableRow = 2
+}
+
+internal sealed record RecorderGridGroupPosition(int Position, int Count, bool FromStart = false)
+{
+    internal bool IsProven => FromStart && Position >= 0 && Position < Count;
 }
 
 internal enum RecorderGridRowValueSourceKind
@@ -631,6 +642,8 @@ internal sealed record RecordedGridSelectionRow(IReadOnlyList<RecordedGridRowCon
 internal sealed record RecordedGridRowCondition(string ColumnName, string Value)
 {
     public RecorderGridRowValueReference? ValueReference { get; init; }
+
+    public bool IsFixedValue { get; init; }
 
     public bool IsObjectKey { get; init; }
 }

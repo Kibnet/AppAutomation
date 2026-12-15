@@ -1,5 +1,6 @@
 using AppAutomation.Abstractions;
 using AppAutomation.FlaUI.Automation;
+using AppAutomation.FlaUI.Input;
 using AppAutomation.FlaUI.Session;
 using AppAutomation.Session.Contracts;
 using DotnetDebug.AppAutomation.FlaUI.Tests.Infrastructure;
@@ -67,7 +68,43 @@ public sealed class GridPresentationFlaUiTests
         await Assert.That(page.Opened.Text).IsEqualTo("None");
     }
 
-    private static DesktopAppSession Launch(string culture)
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PublishedGroupsWithTheSameFieldAreCapturedInVisibleOrder(bool scroll)
+    {
+        DesktopUiAvailabilityGuard.SkipIfUnavailable();
+        using var session = Launch("en-US", groupHeaders: scroll ? "scroll" : "1");
+        var grid = CreatePage(session).Table;
+        string[] fields = ["Unit"];
+        var first = GridHeaderKeyReader.Capture(grid, fields, 0, expectedCount: scroll ? 1 : 2);
+        await Assert.That(GridValueReader.ReadHeaderText(grid, first)).IsEqualTo("Unit: kg");
+        if (scroll)
+        {
+            var root = session.MainWindow.FindFirstDescendant(session.ConditionFactory.ByAutomationId("PresentationGrid"));
+            DesktopPointer.Scroll(root, element =>
+            {
+                var bounds = element.BoundingRectangle;
+                return new System.Drawing.Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+            }, amount: -24);
+            UiWait.Until(() => IsInViewport("pcs") && !IsInViewport("kg"), static changed => changed,
+                new UiWaitOptions(), "The later group did not replace the first group in the grid viewport.");
+            var error = Assert.Throws<InvalidOperationException>(() => GridHeaderKeyReader.Capture(grid, fields, 0, expectedCount: 1));
+            await Assert.That(error!.Message).Contains("not at a proven start");
+
+            bool IsInViewport(string unit) =>
+                root.FindFirstDescendant(session.ConditionFactory.ByName($"Unit: {unit}")) is { } header
+                && root.BoundingRectangle.IntersectsWith(header.BoundingRectangle) && !header.IsOffscreen;
+        }
+        else
+        {
+            var second = GridHeaderKeyReader.Capture(grid, fields, 1, expectedCount: 2, distinctFrom: [first]);
+            await Assert.That(GridValueReader.ReadHeaderText(grid, second)).IsEqualTo("Unit: pcs");
+            Assert.Throws<InvalidOperationException>(() => GridHeaderKeyReader.Capture(grid, fields, 0, expectedCount: 1));
+        }
+    }
+
+    private static DesktopAppSession Launch(string culture, string? groupHeaders = null)
     {
         var defaults = DotnetDebugAppLaunchHost.CreateDesktopLaunchOptions(buildBeforeLaunch: false);
         var session = DesktopAppSession.Launch(new DesktopAppLaunchOptions
@@ -79,7 +116,8 @@ public sealed class GridPresentationFlaUiTests
             EnvironmentVariables = new Dictionary<string, string?>(defaults.EnvironmentVariables, StringComparer.Ordinal)
             {
                 ["APPAUTOMATION_NATIVE_GRID_RUNTIME_FIXTURE"] = "presentation",
-                ["APPAUTOMATION_NATIVE_GRID_CULTURE"] = culture
+                ["APPAUTOMATION_NATIVE_GRID_CULTURE"] = culture,
+                [GridPresentationFixture.GroupHeadersEnvironmentVariable] = groupHeaders
             }
         });
         try

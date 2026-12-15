@@ -107,6 +107,11 @@ internal static class RecorderGeneratedSourceCompiler
         var compilation = CSharpCompilation.Create($"RecorderReplay_{Guid.NewGuid():N}",
             [CSharpSyntaxTree.ParseText(source)], CreateMetadataReferences(),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        return EmitReplay(compilation);
+    }
+
+    private static Assembly EmitReplay(Compilation compilation)
+    {
         using var image = new MemoryStream();
         var emitted = compilation.Emit(image);
         if (!emitted.Success)
@@ -116,6 +121,21 @@ internal static class RecorderGeneratedSourceCompiler
     }
 
     public static IReadOnlyList<Diagnostic> Compile(string projectDirectory)
+    {
+        var (compilation, generatorDiagnostics) = GenerateProject(projectDirectory);
+        return generatorDiagnostics.Concat(compilation.GetDiagnostics())
+            .Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).ToArray();
+    }
+
+    public static Assembly LoadReplayProject(string projectDirectory)
+    {
+        var (compilation, generatorDiagnostics) = GenerateProject(projectDirectory);
+        var errors = generatorDiagnostics.Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).ToArray();
+        if (errors.Length > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, errors.Select(static error => error.ToString())));
+        return EmitReplay(compilation.WithAssemblyName($"RecorderReplay_{Guid.NewGuid():N}"));
+    }
+
+    private static (Compilation Compilation, IReadOnlyList<Diagnostic> GeneratorDiagnostics) GenerateProject(string projectDirectory)
     {
         var syntaxTrees = Directory
             .EnumerateFiles(projectDirectory, "*.cs", SearchOption.AllDirectories)
@@ -129,11 +149,7 @@ internal static class RecorderGeneratedSourceCompiler
 
         GeneratorDriver driver = CSharpGeneratorDriver.Create(new UiControlSourceGenerator().AsSourceGenerator());
         driver.RunGeneratorsAndUpdateCompilation(compilation, out var generatedCompilation, out var generatorDiagnostics);
-
-        return generatorDiagnostics
-            .Concat(generatedCompilation.GetDiagnostics())
-            .Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
-            .ToArray();
+        return (generatedCompilation, generatorDiagnostics);
     }
 
     public static IReadOnlyList<Diagnostic> CompileConsumerSource(string source, bool recorderEnabled)

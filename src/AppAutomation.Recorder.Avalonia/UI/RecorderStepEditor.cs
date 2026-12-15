@@ -11,7 +11,10 @@ namespace AppAutomation.Recorder.Avalonia.UI;
 internal sealed class RecorderStepEditor : Border
 {
     private static readonly bool[] BooleanOptions = [true, false];
-    private static readonly string[] GridRowSourceOptions = ["Current table row", "Recorded stable key"];
+    private const string CurrentTableRow = "Current table row";
+    private const string AnyAvailableRow = "Any available row";
+    private const string RecordedStableKey = "Recorded stable key";
+    private const string FixedKeyValue = "Fixed key value";
 
     private readonly RecorderStepEditDraft _sourceDraft;
     private readonly TextBlock _validation;
@@ -611,39 +614,54 @@ internal sealed class RecorderStepEditor : Border
             FontWeight = FontWeight.SemiBold
         });
 
-        if (draft.EditKind == RecorderStepEditKind.Checkpoint
-            && draft.GridCapturedRowPosition is >= 0)
+        var requiresAddress = draft.ActionKind is RecordedActionKind.CaptureCheckpoint
+            or RecordedActionKind.CaptureCopiedValue or RecordedActionKind.CopyGridCell;
+        var hasPosition = requiresAddress && draft.GridCapturedRowPosition is >= 0;
+        var canPickAny = requiresAddress && draft.CanCaptureGridRowKey
+            && draft.GridRowConditions!.All(static condition => !condition.IsObjectKey);
+        if (hasPosition || canPickAny)
         {
+            var options = new List<string>();
+            if (hasPosition) options.Add(CurrentTableRow);
+            if (canPickAny) options.Add(AnyAvailableRow);
+            options.Add(RecordedStableKey);
             _gridRowMode = AddComboField(
                 fields,
                 "Row source",
                 "RecorderStepEditGridRowMode",
-                GridRowSourceOptions,
-                draft.GridRowSourceMode == RecorderGridRowSourceMode.CurrentTableRow
-                    ? "Current table row"
-                    : "Recorded stable key");
+                options,
+                draft.GridRowSourceMode switch
+                {
+                    RecorderGridRowSourceMode.CurrentTableRow when hasPosition => CurrentTableRow,
+                    RecorderGridRowSourceMode.AnyAvailableRow when canPickAny => AnyAvailableRow,
+                    _ => RecordedStableKey
+                });
             var currentRowWarning = new TextBlock
             {
-                Text = $"Current table row: position {draft.GridCapturedRowPosition.Value + 1}. "
-                    + "Sorting or filtering before this checkpoint can change which item is at this position. "
-                    + "Later steps use the runtime stable key.",
                 TextWrapping = TextWrapping.Wrap
             };
             fields.Children.Add(currentRowWarning);
-            void RefreshCurrentRowWarning() => currentRowWarning.IsVisible = string.Equals(
-                _gridRowMode.SelectedItem as string,
-                "Current table row",
-                StringComparison.Ordinal);
+            void RefreshCurrentRowWarning()
+            {
+                currentRowWarning.Text = (_gridRowMode.SelectedItem as string) switch
+                {
+                    CurrentTableRow => $"Current table row: position {draft.GridCapturedRowPosition + 1}. "
+                        + "Sorting or filtering can change the item at this position.",
+                    AnyAvailableRow => "The test may use any available data row in the current view.",
+                    _ => null
+                };
+                currentRowWarning.IsVisible = currentRowWarning.Text is not null;
+            }
             _gridRowMode.SelectionChanged += (_, _) => RefreshCurrentRowWarning();
             RefreshCurrentRowWarning();
             _additionalComboInputs.Add(_gridRowMode);
         }
-        else if (draft.EditKind == RecorderStepEditKind.Checkpoint)
+        else if (requiresAddress)
         {
             fields.Children.Add(new TextBlock
             {
                 Text = "Current table row is unavailable: Recorder could not prove the row's displayed position. "
-                    + "The recorded stable key or an earlier UI value can still be used.",
+                    + "Use a previous UI value or an intentional fixed key instead.",
                 TextWrapping = TextWrapping.Wrap
             });
         }
@@ -661,16 +679,17 @@ internal sealed class RecorderStepEditor : Border
                     draft.GridTargetColumnName,
                     StringComparison.Ordinal));
             var variableSourceLabel = keyCheckpoint ? "Previous UI value" : "Variable";
-            var sourceOptions = availableVariables.Count > 0
-                || condition.ValueReference is not null
-                ? new[] { "Recorded value", variableSourceLabel }
-                : ["Recorded value"];
+            var sourceOptions = new List<string> { "Recorded value" };
+            if (availableVariables.Count > 0 || condition.ValueReference is not null) sourceOptions.Add(variableSourceLabel);
+            if (!condition.IsObjectKey && (condition.IsFixedValue || requiresAddress && !keyCheckpoint))
+                sourceOptions.Add(FixedKeyValue);
             var source = AddComboField(
                 recordedKeyFields,
                 condition.ColumnName,
                 $"RecorderStepEditRowSource{index}",
                 sourceOptions,
-                condition.ValueReference is null ? "Recorded value" : variableSourceLabel);
+                condition.ValueReference is not null ? variableSourceLabel
+                    : condition.IsFixedValue && sourceOptions.Contains(FixedKeyValue) ? FixedKeyValue : "Recorded value");
             var recorded = new TextBlock
             {
                 Text = $"Recorded: {condition.Value}",
@@ -722,10 +741,7 @@ internal sealed class RecorderStepEditor : Border
 
         if (_gridRowMode is not null)
         {
-            void RefreshRowSource() => recordedKeyFields.IsVisible = !string.Equals(
-                _gridRowMode.SelectedItem as string,
-                "Current table row",
-                StringComparison.Ordinal);
+            void RefreshRowSource() => recordedKeyFields.IsVisible = (_gridRowMode.SelectedItem as string) is RecordedStableKey;
             _gridRowMode.SelectionChanged += (_, _) => RefreshRowSource();
             RefreshRowSource();
         }
@@ -913,17 +929,18 @@ internal sealed class RecorderStepEditor : Border
             }
         }
 
-        var currentTableRowSelected = _gridRowMode is not null
-            && string.Equals(
-                _gridRowMode.SelectedItem as string,
-                "Current table row",
-                StringComparison.Ordinal);
+        var rowMode = (_gridRowMode?.SelectedItem as string) switch
+        {
+            CurrentTableRow => RecorderGridRowSourceMode.CurrentTableRow,
+            AnyAvailableRow => RecorderGridRowSourceMode.AnyAvailableRow,
+            _ => RecorderGridRowSourceMode.RecordedStableKey
+        };
         if (_gridRowConditionFields.Count > 0)
         {
             var rowConditions = new List<RecordedGridRowCondition>(_gridRowConditionFields.Count);
             foreach (var field in _gridRowConditionFields)
             {
-                if (!currentTableRowSelected && string.Equals(
+                if (rowMode == RecorderGridRowSourceMode.RecordedStableKey && string.Equals(
                     field.Source.SelectedItem as string,
                     field.VariableSourceLabel,
                     StringComparison.Ordinal))
@@ -934,11 +951,16 @@ internal sealed class RecorderStepEditor : Border
                         return false;
                     }
 
-                    rowConditions.Add(field.Condition with { ValueReference = option.Reference });
+                    rowConditions.Add(field.Condition with { ValueReference = option.Reference, IsFixedValue = false });
                 }
                 else
                 {
-                    rowConditions.Add(field.Condition with { ValueReference = null });
+                    rowConditions.Add(field.Condition with
+                    {
+                        ValueReference = null,
+                        IsFixedValue = rowMode == RecorderGridRowSourceMode.RecordedStableKey
+                            && (field.Source.SelectedItem as string) is FixedKeyValue
+                    });
                 }
             }
 
@@ -947,21 +969,7 @@ internal sealed class RecorderStepEditor : Border
 
         if (_gridRowMode is not null)
         {
-            draft = draft with
-            {
-                GridRowSourceMode = currentTableRowSelected
-                    ? RecorderGridRowSourceMode.CurrentTableRow
-                    : RecorderGridRowSourceMode.RecordedStableKey
-            };
-            if (draft.GridRowSourceMode == RecorderGridRowSourceMode.CurrentTableRow)
-            {
-                draft = draft with
-                {
-                    GridRowConditions = draft.GridRowConditions?
-                        .Select(static condition => condition with { ValueReference = null })
-                        .ToArray()
-                };
-            }
+            draft = draft with { GridRowSourceMode = rowMode };
         }
 
         if (_variableName is not null

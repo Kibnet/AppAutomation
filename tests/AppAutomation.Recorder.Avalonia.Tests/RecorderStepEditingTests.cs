@@ -1111,12 +1111,12 @@ public sealed class RecorderStepEditingTests
             Descriptor("OrdersGrid", UiControlType.Grid),
             StringValue: "RU260408-5",
             StepId: checkpointStepId,
-            RowIndex: 1,
             ValueKind: RecorderValueKind.Text,
             ValueAccessorKind: RecorderValueAccessorKind.GridCellValue,
             CheckpointId: Guid.NewGuid(),
             CheckpointVariableName: "orderNumber")
         {
+            GridCapturedRowPosition = 1,
             GridRowConditions = [new RecordedGridRowCondition("Number", "RU260408-5")],
             GridTargetColumnName = "Number"
         };
@@ -1249,8 +1249,8 @@ public sealed class RecorderStepEditingTests
             foreach (var source in new[] { preview, generated })
             {
                 await Assert.That(source).Contains("var gridRow1 = GridRowKeyReader.Capture(Page.OrdersGrid, 2)");
-                await Assert.That(source).Contains("var gridRow2 = GridRowKeyReader.Capture(Page.OrdersGrid, 11)");
-                await Assert.That(source).Contains("var gridRow3 = GridRowKeyReader.Capture(Page.OrdersGrid, 27)");
+                await Assert.That(source).Contains("var gridRow2 = GridRowKeyReader.Capture(Page.OrdersGrid, 11, distinctFrom: new[] { gridRow1 })");
+                await Assert.That(source).Contains("var gridRow3 = GridRowKeyReader.Capture(Page.OrdersGrid, 27, distinctFrom: new[] { gridRow1, gridRow2 })");
                 await Assert.That(source).Contains("GridValueReader.ReadCellText(Page.OrdersGrid, gridRow1,");
                 await Assert.That(source).Contains("GridValueReader.ReadCellText(Page.OrdersGrid, gridRow2,");
                 await Assert.That(source).Contains("GridValueReader.ReadCellText(Page.OrdersGrid, gridRow3,");
@@ -1419,7 +1419,7 @@ public sealed class RecorderStepEditingTests
             CheckpointId: gridCheckpointId,
             CheckpointVariableName: "ordersNumberCheckpoint")
         {
-            GridRowConditions = [new RecordedGridRowCondition("Number", "RU260408-5")],
+            GridRowConditions = [new RecordedGridRowCondition("Number", "RU260408-5") { IsFixedValue = true }],
             GridTargetColumnName = "Number"
         });
         var editing = (IRecorderStepEditingSessionDetails)session;
@@ -1455,7 +1455,7 @@ public sealed class RecorderStepEditingTests
             CheckpointId: gridSourceId,
             CheckpointVariableName: "gridNumber")
         {
-            GridRowConditions = [new RecordedGridRowCondition("Number", "RU260408-5")],
+            GridRowConditions = [new RecordedGridRowCondition("Number", "RU260408-5") { IsFixedValue = true }],
             GridTargetColumnName = "Number"
         });
         session.AddRecordedStepForTesting(new RecordedStep(

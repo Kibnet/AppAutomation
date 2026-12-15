@@ -63,4 +63,14 @@ public static class GridRowKeyReader
 
         return configured.CaptureRowKey(position, timeoutMs);
     }
+
+    /// <summary>Captures a row at its current position and checks that it is not another captured row.</summary>
+    public static GridRowSelector Capture(IGridControl grid, int position, IReadOnlyList<GridRowSelector> distinctFrom, int timeoutMs = 5000)
+    {
+        ArgumentNullException.ThrowIfNull(distinctFrom);
+        var captured = Capture(grid, position, timeoutMs);
+        if (distinctFrom.Any(previous => previous.Conditions.SequenceEqual(captured.Conditions)))
+            throw new InvalidOperationException($"Grid '{grid.AutomationId}' resolved different recorded rows to the same row.");
+        return captured;
+    }
 }
