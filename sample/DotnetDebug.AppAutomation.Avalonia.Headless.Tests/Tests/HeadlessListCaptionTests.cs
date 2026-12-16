@@ -22,19 +22,29 @@ namespace DotnetDebug.AppAutomation.Avalonia.Headless.Tests.Tests.UIAutomationTe
 public sealed class HeadlessListCaptionTests
 {
     [Test]
-    [Arguments(0)]
-    [Arguments(21)]
-    [Arguments(-1)]
-    public async Task ListBoxWaitStopsAtTheFirstDisplayedMatchingNotification(int targetIndex)
+    [Arguments(0, false)]
+    [Arguments(21, false)]
+    [Arguments(-1, false)]
+    [Arguments(21, true)]
+    public async Task ListBoxWaitStopsAtTheFirstDisplayedMatchingNotification(int targetIndex, bool directBinding)
     {
         const string listId = "NotificationHistory";
+        const string target = global::DotnetDebug.Avalonia.ListBoxWaitFixture.ExpectedMessage;
         using var session = DesktopAppSession.Launch(new HeadlessAppLaunchOptions
         {
             CreateMainWindow = () =>
             {
                 var list = new ListBox();
                 AutomationProperties.SetAutomationId(list, listId);
-                global::DotnetDebug.Avalonia.ListBoxWaitFixture.Populate(list, targetIndex);
+                if (directBinding)
+                {
+                    list.Height = 150;
+                    list.DisplayMemberBinding = new Binding(nameof(Entry.Caption));
+                    list.ItemsSource = Enumerable.Range(0, 32)
+                        .Select(index => new Entry(index, index == targetIndex ? target : $"Warning {index}"))
+                        .ToArray();
+                }
+                else global::DotnetDebug.Avalonia.ListBoxWaitFixture.Populate(list, targetIndex);
                 return new Window { Width = 380, Height = 250, Content = list };
             }
         });
@@ -50,12 +60,11 @@ public sealed class HeadlessListCaptionTests
                 .IsEqualTo(targetIndex == 0);
 
         var page = new HistoryPage(new HeadlessControlResolver(session.MainWindow), listId);
-        const string target = global::DotnetDebug.Avalonia.ListBoxWaitFixture.ExpectedMessage;
         if (targetIndex >= 0)
         {
             page.WaitUntilListBoxContains(static candidate => candidate.History, target, timeoutMs: 3000);
             var revealed = HeadlessRuntime.Dispatch(() => panel.RevealedIndexes.ToArray());
-            if (targetIndex == 0) await Assert.That(revealed).IsEmpty();
+            if (targetIndex == 0 || directBinding) await Assert.That(revealed).IsEmpty();
             else
             {
                 await Assert.That(revealed).IsNotEmpty();

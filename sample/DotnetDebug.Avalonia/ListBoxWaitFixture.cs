@@ -6,7 +6,6 @@ namespace DotnetDebug.Avalonia;
 
 public static class ListBoxWaitFixture
 {
-    public const string EnvironmentVariable = "APPAUTOMATION_LIST_WAIT_TARGET_INDEX";
     public const string ExpectedMessage = "Operation completed";
     public const int WarningCount = 31;
 

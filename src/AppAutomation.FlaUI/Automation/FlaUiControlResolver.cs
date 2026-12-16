@@ -2193,35 +2193,6 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                 ?? ReadAutomationElementText(item);
         }
 
-        
-        private bool TryReadCompleteVisibleSelection(
-            IReadOnlyCollection<MultiSelectCheckBox> visible,
-            out string[] selectedTexts)
-        {
-            selectedTexts = [];
-            if (!Inner.Patterns.Selection.IsSupported
-                || !Inner.Patterns.Selection.Pattern.CanSelectMultiple.ValueOrDefault)
-            {
-                return false;
-            }
-
-            var selected = TryRead(() => Inner.Patterns.Selection.Pattern.Selection.Value);
-            if (selected is null)
-            {
-                return false;
-            }
-
-            selectedTexts = selected.Select(ReadAutomationElementText)
-                .Select(static text => text?.Trim() ?? string.Empty)
-                .ToArray();
-            return selectedTexts.All(static text => !string.IsNullOrWhiteSpace(text))
-                && selectedTexts.OrderBy(text => text, StringComparer.OrdinalIgnoreCase).SequenceEqual(
-                    visible.Where(item => item.Control.IsChecked == true).Select(item => item.Text)
-                        .OrderBy(text => text, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase)
-                && FlaUiMultiSelectItemProjections.CanUseVisibleSelection(
-                    [], visible.Select(static item => item.Text).ToArray(), selectedTexts);
-        }
-
         internal static FlaUiMultiSelectScroll? FindMultiSelectScroll(AutomationElement root, AutomationElement[] descendants,
             Action? check = null, bool includeAncestors = true)
         {

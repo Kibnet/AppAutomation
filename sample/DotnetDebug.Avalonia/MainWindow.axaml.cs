@@ -50,12 +50,6 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        if (int.TryParse(Environment.GetEnvironmentVariable(ListBoxWaitFixture.EnvironmentVariable), out var targetIndex)
-            && targetIndex is >= -1 and <= ListBoxWaitFixture.WarningCount)
-        {
-            ListBoxWaitFixture.Populate(HistoryList, targetIndex);
-            return;
-        }
         if (Environment.GetEnvironmentVariable(LocalComboBoxFixture.EnvironmentVariable) == "1")
         {
             Content = LocalComboBoxFixture.CreateContent();

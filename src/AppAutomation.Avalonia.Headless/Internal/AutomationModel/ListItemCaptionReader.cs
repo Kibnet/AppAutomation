@@ -45,11 +45,12 @@ internal static class ListItemCaptionReader
         {
             var checkedRows = new HashSet<int>();
             UiControlResolutionException? unreadable = null;
+            bool MatchesCaption(string? caption) => (caption ?? string.Empty).Contains(expectedText, StringComparison.Ordinal);
             bool Matches(int index)
             {
                 try
                 {
-                    return (snapshot.ReadCaption(index) ?? string.Empty).Contains(expectedText, StringComparison.Ordinal);
+                    return MatchesCaption(snapshot.ReadCaption(index));
                 }
                 catch (UiControlResolutionException exception) when (exception.IsTransient)
                 {
@@ -58,7 +59,7 @@ internal static class ListItemCaptionReader
                 }
             }
 
-            // Prefer live rows, without proving or materializing an offscreen caption snapshot.
+            // A visible match does not require resolving any offscreen captions.
             foreach (var container in list.GetRealizedContainers().ToArray())
             {
                 snapshot.Check();
@@ -66,6 +67,9 @@ internal static class ListItemCaptionReader
                 if (index >= 0 && container.IsAttachedToVisualTree() && checkedRows.Add(index) && Matches(index))
                     return true;
             }
+
+            if (ListBoxCaptionSnapshot.TryRead(list, snapshot.Check) is { } projection)
+                return projection.Captions.Any(MatchesCaption);
 
             for (var index = 0; index < list.Items.Count; index++)
             {
