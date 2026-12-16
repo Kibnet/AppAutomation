@@ -17,7 +17,7 @@ internal static class ListItemCaptionReader
         ReadCaptionSnapshot(itemsControl, snapshot => read(snapshot.ReadCaption), timeoutMs);
 
     private static T ReadCaptionSnapshot<T>(ItemsControl itemsControl, Func<Snapshot, T> read, int timeoutMs) =>
-        ReadSnapshotCore(itemsControl, read, timeoutMs, selectionSnapshot: false);
+        ReadSnapshotCore(itemsControl, read, UiOperationTimeoutBudget.Start(timeoutMs, "list snapshot read"), selectionSnapshot: false);
 
     internal static T ReadListSnapshot<T>(NativeListBox list, Func<Snapshot, T> read,
         int timeoutMs = 5000, bool compareTrimmed = false) =>
@@ -37,15 +37,57 @@ internal static class ListItemCaptionReader
         }, timeoutMs);
 
     internal static T ReadSelectionSnapshot<T>(ItemsControl itemsControl, Func<Snapshot, T> read,
-        int timeoutMs = 10_000) => ReadSnapshotCore(itemsControl, read, timeoutMs, selectionSnapshot: true);
+        int timeoutMs = 10_000) => ReadSnapshotCore(itemsControl, read,
+            UiOperationTimeoutBudget.Start(timeoutMs, "list snapshot read"), selectionSnapshot: true);
+
+    internal static bool ContainsCaption(NativeListBox list, string expectedText, UiOperationTimeoutBudget budget) =>
+        ReadSnapshotCore(list, snapshot =>
+        {
+            var checkedRows = new HashSet<int>();
+            UiControlResolutionException? unreadable = null;
+            bool MatchesCaption(string? caption) => (caption ?? string.Empty).Contains(expectedText, StringComparison.Ordinal);
+            bool Matches(int index)
+            {
+                try
+                {
+                    return MatchesCaption(snapshot.ReadCaption(index));
+                }
+                catch (UiControlResolutionException exception) when (exception.IsTransient)
+                {
+                    unreadable = exception;
+                    return false;
+                }
+            }
+
+            // A visible match does not require resolving any offscreen captions.
+            foreach (var container in list.GetRealizedContainers().ToArray())
+            {
+                snapshot.Check();
+                var index = list.IndexFromContainer(container);
+                if (index >= 0 && container.IsAttachedToVisualTree() && checkedRows.Add(index) && Matches(index))
+                    return true;
+            }
+
+            if (ListBoxCaptionSnapshot.TryRead(list, snapshot.Check) is { } projection)
+                return projection.Captions.Any(MatchesCaption);
+
+            for (var index = 0; index < list.Items.Count; index++)
+            {
+                snapshot.Check();
+                if (!checkedRows.Contains(index) && Matches(index))
+                    return true;
+            }
+
+            if (unreadable is not null) throw unreadable;
+            return false;
+        }, budget, selectionSnapshot: false);
 
     internal sealed record Snapshot(Func<int, string?> ReadCaption, Func<int, Control> RequireContainer,
         Action Check, Action BeginMutation, ListBoxCaptionSnapshot? Projection = null);
 
     private static T ReadSnapshotCore<T>(ItemsControl itemsControl, Func<Snapshot, T> read,
-        int timeoutMs, bool selectionSnapshot)
+        UiOperationTimeoutBudget budget, bool selectionSnapshot)
     {
-        var budget = UiOperationTimeoutBudget.Start(timeoutMs, "list snapshot read");
         var changed = false;
         var mutationStarted = false;
         void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs args) => changed = true;

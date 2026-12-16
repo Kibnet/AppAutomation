@@ -19,6 +19,39 @@ namespace DotnetDebug.AppAutomation.FlaUI.Tests.Tests.UIAutomationTests;
 public sealed class FlaUiControlResolverTests
 {
     [Test]
+    [Arguments(0, 0)]
+    [Arguments(21, 0)]
+    [Arguments(4, 24)]
+    [Arguments(-1, 0)]
+    public async Task ListBoxTextProbeSearchesViewportsWithoutReadingPastAMatch(int targetIndex, int startIndex)
+    {
+        const int viewportSize = 6;
+        var count = global::DotnetDebug.Avalonia.ListBoxWaitFixture.WarningCount + (targetIndex >= 0 ? 1 : 0);
+        var reads = new List<int>();
+        var position = (double)startIndex;
+        var scrollLookups = 0;
+        var found = FlaUiListBoxTextSearch.Contains(
+            () => Enumerable.Range((int)position, viewportSize).Any(index =>
+            {
+                reads.Add(index);
+                return index == targetIndex;
+            }),
+            () =>
+            {
+                scrollLookups++;
+                return new FlaUiMultiSelectScroll(() => position, 0, count - viewportSize, 0.001, 3, 0, value => position = value);
+            },
+            static () => { });
+
+        await Assert.That(found).IsEqualTo(targetIndex >= 0);
+        if (targetIndex >= 0)
+            await Assert.That(reads[^1]).IsEqualTo(targetIndex);
+        else
+            await Assert.That(reads.Distinct().Count()).IsEqualTo(count);
+        await Assert.That(scrollLookups).IsEqualTo(targetIndex == 0 ? 0 : 1);
+    }
+
+    [Test]
     [NotInParallel("DesktopUi")]
     public async Task EnterTextFocusesTheInputBeforeSettingItsValue()
     {

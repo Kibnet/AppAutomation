@@ -6,7 +6,7 @@ namespace AppAutomation.FlaUI.Automation;
 
 internal sealed class FlaUiMultiSelectScroll(
     Func<double> readPosition, double minimum, double maximum, double tolerance, double step,
-    double pixelsPerUnit, Action<double> setPosition, Action<ScrollAmount>? scroll = null)
+    double pixelsPerUnit, Action<double> setPosition, Action<ScrollAmount>? scroll = null, Action? check = null)
 {
     internal const int RealizationAttempts = 4;
     internal const int RealizationDelayMs = 50;
@@ -27,6 +27,7 @@ internal sealed class FlaUiMultiSelectScroll(
 
     internal double ReadPosition()
     {
+        check?.Invoke();
         var position = readPosition();
         _read = position;
         return double.IsFinite(position) && position >= minimum - tolerance && position <= maximum + tolerance
@@ -158,6 +159,7 @@ internal sealed class FlaUiMultiSelectScroll(
 
     private bool TryScroll(Action action, string operation, double? requested = null)
     {
+        check?.Invoke();
         _operation = operation;
         _requested = requested;
         _read = null;

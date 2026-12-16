@@ -38,6 +38,44 @@ public sealed class UiPageExtensionsTests
     }
 
     [Test]
+    [Arguments(true, false)]
+    [Arguments(false, false)]
+    [Arguments(true, true)]
+    public async Task WaitUntilListBoxContains_RetriesAReadWithoutTakingAnotherSnapshot(bool appears, bool staleUia)
+    {
+        const string expected = "Operation completed";
+        const int timeoutMs = 400;
+        var budgets = new List<UiOperationTimeoutBudget>();
+        var listBox = new ProbingListBoxControl((text, budget) =>
+        {
+            budgets.Add(budget);
+            if (budgets.Count == 1)
+            {
+                if (staleUia) throw new System.Runtime.InteropServices.COMException("A list peer was replaced.", unchecked((int)0x80040201));
+                throw new TimeoutException("One list inspection timed out.");
+            }
+            return appears && text == expected;
+        });
+        var page = new ListPage(new FakeResolver(("HierarchySelectionList", listBox)));
+
+        if (appears)
+            await Assert.That(page.WaitUntilListBoxContains(static candidate => candidate.HierarchySelectionList, expected, timeoutMs))
+                .IsSameReferenceAs(page);
+        else
+        {
+            var failure = Assert.Throws<UiOperationException>(() =>
+                page.WaitUntilListBoxContains(static candidate => candidate.HierarchySelectionList, expected, timeoutMs));
+            await Assert.That(failure.FailureContext.ExpectedValue).Contains(expected);
+            await Assert.That(failure.FailureContext.LastObservedValue).DoesNotContain("full list");
+            await Assert.That(failure.FailureContext.Timeout).IsEqualTo(TimeSpan.FromMilliseconds(timeoutMs));
+        }
+
+        await Assert.That(budgets.Count).IsGreaterThan(1);
+        await Assert.That(budgets.Distinct().Count()).IsEqualTo(1);
+        await Assert.That(listBox.SnapshotReads).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task SelectListBoxItem_SelectsItem_WhenRuntimeSupportsCapability()
     {
         var listBox = new FakeSelectableListBoxControl(
@@ -1946,6 +1984,22 @@ public sealed class UiPageExtensionsTests
         {
             IsSelected = true;
         }
+    }
+
+    private sealed class ProbingListBoxControl(Func<string, UiOperationTimeoutBudget, bool> probe)
+        : FakeControlBase("HierarchySelectionList", "HierarchySelectionList"), IListBoxControl, IListBoxTextProbe
+    {
+        public int SnapshotReads { get; private set; }
+        public IReadOnlyList<IListBoxItem> Items
+        {
+            get
+            {
+                SnapshotReads++;
+                throw new InvalidOperationException("Reading the full list is not part of this wait.");
+            }
+        }
+
+        public bool ContainsText(string expectedText, UiOperationTimeoutBudget budget) => probe(expectedText, budget);
     }
 
     private class FakeListBoxControl : FakeControlBase, IListBoxControl
