@@ -7,8 +7,9 @@ namespace AppAutomation.Recorder.Avalonia.SourceScanning;
 
 internal sealed class AuthoringProjectScanner
 {
-    internal AuthoringMethodCatalog ScanMethods(AuthoringTargetConfiguration target, CancellationToken cancellationToken) =>
-        AuthoringMethodCatalog.Read(target, EnumerateCompilationFiles(target.ProjectDirectory), cancellationToken);
+    internal AuthoringMethodCatalog ScanMethods(AuthoringTargetConfiguration target, CancellationToken cancellationToken,
+        bool includeDirectCalls = false) =>
+        AuthoringMethodCatalog.Read(target, EnumerateCompilationFiles(target.ProjectDirectory), cancellationToken, includeDirectCalls);
 
     public ScenarioDestinationDiscoveryResult DiscoverScenarioDestinations(
         string? projectDirectory,

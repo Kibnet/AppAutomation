@@ -162,8 +162,7 @@ internal static class RecorderStatementEmitter
         IReadOnlyDictionary<Guid, RecordedNumberOptions>? generatedNumbers = null)
     {
         if (step.ActionKind == RecordedActionKind.CallMethod)
-            return step is { MethodCall: { IsWellFormed: true } method, CanPersist: true } ? method.Statement
-                : $"// {SanitizeCommentText(step.ValidationMessage ?? "Choose a method for this step.")}";
+            return GenerateMethodCallStatement(step);
 
         spinnerKeyVariables ??= CreateSpinnerKeyVariables(
             checkpointVariables,
@@ -363,6 +362,11 @@ internal static class RecorderStatementEmitter
             ? statement
             : string.Join(Environment.NewLine, declarations) + Environment.NewLine + statement;
     }
+
+    internal static string GenerateMethodCallStatement(RecordedStep step, IReadOnlySet<string>? locals = null) =>
+        step is { MethodCall: { IsWellFormed: true } method, CanPersist: true }
+            ? method.FormatStatement(qualifyInstance: locals is null || locals.Contains(method.Name))
+            : $"// {SanitizeCommentText(step.ValidationMessage ?? "Choose a method for this step.")}";
 
     private static string GenerateCheckpointStatement(
         RecordedStep step,
@@ -1217,10 +1221,10 @@ internal static class RecorderStatementEmitter
             }
 
             if (step.CanPersist
-                && step.Control.ControlType == UiControlType.MultiItemControlCollection
+                && step.TargetControl is { ControlType: UiControlType.MultiItemControlCollection } control
                 && !string.IsNullOrWhiteSpace(step.RepeatedItemKey))
             {
-                variables.FormatKey($"Page.{step.Control.ProposedPropertyName}", step.RepeatedItemKey);
+                variables.FormatKey($"Page.{control.ProposedPropertyName}", step.RepeatedItemKey);
             }
 
             if (step.NumericExpectedExpression is { } expression)

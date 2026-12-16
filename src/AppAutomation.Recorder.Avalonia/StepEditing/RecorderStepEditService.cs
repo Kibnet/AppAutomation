@@ -534,6 +534,12 @@ internal static class RecorderStepEditService
 
     private static bool TryResolveEditKind(RecordedStep step, out RecorderStepEditKind editKind)
     {
+        if (step.ActionKind == RecordedActionKind.CallMethod)
+        {
+            editKind = default;
+            return false;
+        }
+
         if (step.ActionKind == RecordedActionKind.CaptureCheckpoint)
         {
             editKind = RecorderStepEditKind.Checkpoint;

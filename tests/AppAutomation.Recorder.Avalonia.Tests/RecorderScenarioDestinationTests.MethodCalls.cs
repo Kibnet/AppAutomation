@@ -40,12 +40,17 @@ public sealed partial class RecorderScenarioDestinationTests
         var catalog = await ReadMethodCatalogAsync(project, MethodContext(project));
         await Assert.That(catalog.Error).IsNull();
         await Assert.That(catalog.Choices.Select(static choice => choice.Name)).IsEquivalentTo(
-            ["Conditional", "FromCurrentAlias", "Finish", "Hidden", "Overridden", "Start", "PrepareAsync", "FromRoot"]);
+            ["Conditional", "FromCurrentAlias", "Finish", "Hidden", "Overridden", "Start", "PrepareAsync", "FromRoot",
+                "Setup", "Batch", "ConditionalSetup", "SetupElsewhere", "SetupInDebug"]);
         await Assert.That(catalog.Choices.Single(choice => choice.Name == "Overridden").DeclaringName)
             .IsEqualTo("MethodScenarios");
         var hidden = catalog.Choices.Single(choice => choice.Name == "Hidden").Reference;
-        await Assert.That(hidden.Statement).IsEqualTo("global::Sample.Authoring.Tests.MethodScenarios<T>.Hidden();");
+        await Assert.That(hidden.FormatStatement(qualifyInstance: false)).IsEqualTo("global::Sample.Authoring.Tests.MethodScenarios<T>.Hidden();");
         await Assert.That(catalog.Choices.Single(choice => choice.Name == "PrepareAsync").Reference.ReturnsTask).IsTrue();
+        var setup = catalog.Choices.Single(choice => choice.Name == "Setup");
+        await Assert.That(catalog.Choices.Single(choice => choice.Name == "Batch").DirectCalls).IsEquivalentTo([setup.Reference]);
+        foreach (var name in new[] { "ConditionalSetup", "SetupElsewhere", "SetupInDebug" })
+            await Assert.That(catalog.Choices.Single(choice => choice.Name == name).DirectCalls).IsEmpty();
 
         var other = await ReadMethodCatalogAsync(project, MethodContext(project, "OtherScenarios"));
         await Assert.That(other.Choices.Select(static choice => choice.Name)).IsEquivalentTo(["OtherOnly"]);
@@ -69,13 +74,19 @@ public sealed partial class RecorderScenarioDestinationTests
         var catalog = await ReadMethodCatalogAsync(project, context);
         RecordedStep[] steps = [Call(catalog, "Start"), Call(catalog, "PrepareAsync"), Call(catalog, "Finish")];
 
+        await Assert.That(project.Generator.GeneratePreviewForStep(steps[1], steps)).IsEqualTo("await PrepareAsync();");
+        var next = RecorderTestSteps.CreateButtonClick("Next") with { StepId = Guid.NewGuid() };
+        await Assert.That(project.Generator.GeneratePreviewForStep(next, [.. steps, next]))
+            .IsEqualTo("Page.ClickButton(static page => page.Next);");
+
         var sync = await project.SaveAsync(context with { ScenarioName = "Sync call" }, [steps[0]]);
         await Assert.That(sync.Success).IsTrue().Because(sync.Message);
         var result = await project.SaveAsync(context with { ScenarioName = "Async calls" }, steps);
         await Assert.That(result.Success).IsTrue().Because(result.Message);
         await Assert.That(result.PageFilePath).IsNull();
         var source = await File.ReadAllTextAsync(result.ScenarioFilePath!);
-        await Assert.That(source).Contains("await this.PrepareAsync();");
+        await Assert.That(source).Contains("await PrepareAsync();");
+        await Assert.That(source).DoesNotContain("this.");
         await Assert.That(source).Contains("async global::System.Threading.Tasks.Task ");
 
         var replay = RecorderGeneratedSourceCompiler.LoadReplayProject(project.RootPath)
@@ -90,6 +101,21 @@ public sealed partial class RecorderScenarioDestinationTests
             && method.IsDefined(typeof(TestAttribute), inherit: false));
         await (Task)asynchronous.Invoke(instance, null)!;
         await Assert.That(replay.GetProperty("Trace")!.GetValue(instance)).IsEqualTo("ABC");
+
+        var checkpoint = new RecordedStep(RecordedActionKind.CaptureCheckpoint,
+            new RecordedControlDescriptor("Input", UiControlType.TextBox, "Input", UiLocatorKind.AutomationId,
+                FallbackToName: false, AvaloniaTypeName: nameof(TextBox), Warning: null),
+            StepId: Guid.NewGuid(), ValueKind: RecorderValueKind.Text, ValueAccessorKind: RecorderValueAccessorKind.Text,
+            CheckpointId: Guid.NewGuid(), CheckpointVariableName: "Start", PreserveVariableName: true);
+        // Even a later declaration of Start shadows the short call in the same scope.
+        RecordedStep[] shadowedSteps = [steps[0], checkpoint];
+        await Assert.That(project.Generator.GeneratePreviewForStep(steps[0], shadowedSteps)).IsEqualTo("this.Start();");
+        var shadowed = await project.SaveAsync(context with { ScenarioName = "Shadowed call" }, shadowedSteps);
+        await Assert.That(shadowed.Success).IsTrue().Because(shadowed.Message);
+        var shadowedSource = await File.ReadAllTextAsync(shadowed.ScenarioFilePath!);
+        await Assert.That(shadowedSource).Contains("this.Start();");
+        await Assert.That(shadowedSource).Contains("var Start = Page.Input.Text;");
+        await Assert.That(RecorderGeneratedSourceCompiler.Compile(project.RootPath)).IsEmpty();
     }
 
     [Test]
@@ -141,7 +167,7 @@ public sealed partial class RecorderScenarioDestinationTests
         await Assert.That(autosave.PageFilePath).IsNull();
         var autosaveSource = await File.ReadAllTextAsync(autosave.ScenarioFilePath!);
         await Assert.That(autosaveSource).Contains(RecorderAutosaveStateSerializer.MarkerPrefix);
-        await Assert.That(autosaveSource).DoesNotContain("await this.PrepareAsync();");
+        await Assert.That(autosaveSource).DoesNotContain("PrepareAsync();");
 
         var freshGenerator = new AuthoringCodeGenerator(new AuthoringProjectScanner(), logger: null);
         var restored = await freshGenerator.RestoreAutosaveAsync(RecorderTestWindow.CreateStub(), project.Options,
@@ -156,8 +182,8 @@ public sealed partial class RecorderScenarioDestinationTests
         var repaired = await project.SaveAsync(context, [call with { IsIgnored = true }, Call(updated, "PrepareAgainAsync")], exportInside);
         await Assert.That(repaired.Success).IsTrue().Because(repaired.Message);
         var exported = await File.ReadAllTextAsync(repaired.ScenarioFilePath!);
-        await Assert.That(exported).Contains("await this.PrepareAgainAsync();");
-        await Assert.That(exported).DoesNotContain("await this.PrepareAsync();");
+        await Assert.That(exported).Contains("await PrepareAgainAsync();");
+        await Assert.That(exported).DoesNotContain("PrepareAsync();");
     }
 
     [Test]
@@ -255,18 +281,20 @@ public sealed partial class RecorderScenarioDestinationTests
     {
         using var project = CreateMethodProject(includeOther: true);
         var headless = HeadlessUnitTestSession.GetOrStartForAssembly(typeof(RecorderScenarioDestinationTests).Assembly);
-        await headless.Dispatch(async () =>
+        await headless.Dispatch<bool>(async () =>
         {
             var input = new TextBox();
             var search = new TextBox();
+            var searchPicker = new StackPanel { Children = { search } };
             var results = new ListBox { ItemsSource = new[] { "Chosen label" } };
             AutomationProperties.SetAutomationId(input, "ScenarioText");
+            AutomationProperties.SetAutomationId(searchPicker, "ScenarioSearch");
             AutomationProperties.SetAutomationId(search, "ScenarioSearchInput");
             AutomationProperties.SetAutomationId(results, "ScenarioSearchResults");
             results.SelectionChanged += (_, _) => search.Text = results.SelectedItem as string;
             project.Options.SearchPickerHints.Add(new RecorderSearchPickerHint("ScenarioSearch", SearchPickerParts.ByAutomationIds(
                 "ScenarioSearchInput", "ScenarioSearchResults", resultsKind: SearchPickerResultsKind.ListBox)));
-            var root = new StackPanel { Children = { input, search, results } };
+            var root = new StackPanel { Children = { input, searchPicker, results } };
             var app = new Window { Content = root };
             app.Show();
             using var session = new RecorderSession(app, project.Options, () => root, attachWindowHandlers: true,
@@ -283,28 +311,58 @@ public sealed partial class RecorderScenarioDestinationTests
                 await Assert.That(button.IsEnabled).IsFalse();
                 await Assert.That(session.TrySelectScenarioDestination(MethodContext(project).Destination)).IsTrue();
 
-                var stalePicker = overlay.OpenMethodPickerAsync(button, editedStepId: null);
+                var stalePicker = overlay.OpenMethodPickerAsync();
                 await Assert.That(session.TrySelectScenarioDestination(MethodContext(project, "OtherScenarios").Destination)).IsTrue();
                 await stalePicker;
                 await Assert.That(overlay.MethodPickerContentForTesting).IsNull();
                 await Assert.That(session.StepCount).IsEqualTo(0);
                 await Assert.That(session.TrySelectScenarioDestination(MethodContext(project).Destination)).IsTrue();
 
-                await overlay.OpenMethodPickerAsync(button, editedStepId: null);
+                await overlay.OpenMethodPickerAsync();
                 PressMethodKey(overlay, Key.Escape);
                 await Assert.That(overlay.MethodPickerContentForTesting).IsNull();
                 await Assert.That(session.StepCount).IsEqualTo(0);
 
-                await overlay.OpenMethodPickerAsync(button, editedStepId: null);
+                await overlay.OpenMethodPickerAsync();
                 FindChoice(overlay, "Start");
                 PressMethodKey(overlay, Key.Down);
                 await Assert.That(session.StepCount).IsEqualTo(0);
                 PressMethodKey(overlay, Key.Enter);
-                await Assert.That(session.StepJournal.Single().Preview).IsEqualTo("this.Start();");
+                await Assert.That(session.StepJournal.Single().Preview).IsEqualTo("Start();");
                 await Assert.That(session.State).IsEqualTo(RecorderSessionState.Off);
 
+                var startId = session.StepJournal.Single().StepId;
+                await Assert.That(MethodStepWarning(overlay, startId)).IsEqualTo(string.Empty);
+                await overlay.OpenMethodPickerAsync();
+                await Assert.That(ChoiceLabel(overlay, "Start")).Contains("Уже добавлен: шаг 1");
+                var nested = FindChoice(overlay, "FromRoot");
+                await Assert.That(AutomationProperties.GetName(nested)).Contains("Входит в шаг 1: Start()");
+                nested.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Assert.That(session.StepJournal[1].Preview).IsEqualTo("FromRoot();");
+                var nestedId = session.StepJournal[1].StepId;
+                await Assert.That(MethodStepWarning(overlay, startId)).Contains("FromRoot(), который также добавлен в шаге 2");
+                await Assert.That(MethodStepWarning(overlay, nestedId)).Contains("FromRoot() также вызывается внутри шага 1: Start()");
+                await Assert.That(session.MoveStep(nestedId, RecorderStepMoveDirection.Earlier)).IsTrue();
+                await Assert.That(MethodStepWarning(overlay, startId)).Contains("в шаге 1");
+                await Assert.That(MethodStepWarning(overlay, nestedId)).Contains("внутри шага 2: Start()");
+                session.SetStepIgnored(nestedId, true);
+                await Assert.That(MethodStepWarning(overlay, startId)).IsEqualTo(string.Empty);
+                await Assert.That(MethodStepWarning(overlay, nestedId)).IsEqualTo(string.Empty);
+                session.SetStepIgnored(nestedId, false);
+                await Assert.That(MethodStepWarning(overlay, startId)).Contains("в шаге 1");
+                session.RemoveStep(startId);
+                await Assert.That(MethodStepWarning(overlay, nestedId)).IsEqualTo(string.Empty);
+                await overlay.OpenMethodPickerAsync();
+                await Assert.That(ChoiceLabel(overlay, "Start")).Contains("Повторит вызов из шага 1: FromRoot()");
+                session.SetStepIgnored(nestedId, true);
+                await Assert.That(ChoiceLabel(overlay, "Start")).DoesNotContain("Повторит вызов");
+                session.SetStepIgnored(nestedId, false);
+                session.RemoveStep(nestedId);
+                await Assert.That(ChoiceLabel(overlay, "Start")).DoesNotContain("Повторит вызов");
+                FindChoice(overlay, "Start").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
                 session.Start();
-                await overlay.OpenMethodPickerAsync(button, editedStepId: null);
+                await overlay.OpenMethodPickerAsync();
                 var finish = FindChoice(overlay, "Finish");
                 input.RaiseEvent(new TextInputEventArgs { RoutedEvent = InputElement.TextInputEvent, Text = "A" });
                 input.Text = "A";
@@ -313,19 +371,23 @@ public sealed partial class RecorderScenarioDestinationTests
                 await Assert.That(session.State).IsEqualTo(RecorderSessionState.Recording);
                 session.AddRecordedStepForTesting(RecorderTestSteps.CreateButtonClick("Next"));
                 await Assert.That(session.StepJournal.Select(static step => step.Preview).ToArray()).IsEquivalentTo(
-                    ["this.Start();", "Page.EnterText(static page => page.ScenarioText, \"A\");", "this.Finish();",
+                    ["Start();", "Page.EnterText(static page => page.ScenarioText, \"A\");", "Finish();",
                         "Page.ClickButton(static page => page.Next);"]);
                 await Assert.That(session.StepJournal[1].Preview).IsEqualTo("Page.EnterText(static page => page.ScenarioText, \"A\");");
-                await Assert.That(session.StepJournal[2].Preview).IsEqualTo("this.Finish();");
+                await Assert.That(session.StepJournal[2].Preview).IsEqualTo("Finish();");
 
                 var id = session.StepJournal[2].StepId;
-                await overlay.OpenMethodPickerAsync(button, id);
-                FindChoice(overlay, "PrepareAsync").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                await Assert.That(session.StepJournal[2].StepId).IsEqualTo(id);
-                await Assert.That(session.StepJournal[2].Preview).IsEqualTo("await this.PrepareAsync();");
+                await Assert.That(session.StepJournal[1].CanEdit).IsTrue();
+                await Assert.That(session.StepJournal[2].CanEdit).IsFalse();
                 await Assert.That(session.RetryStepValidation(id)).IsFalse();
+                session.RemoveStep(id);
+                await overlay.OpenMethodPickerAsync();
+                FindChoice(overlay, "PrepareAsync").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Assert.That(session.StepJournal.Any(entry => entry.StepId == id)).IsFalse();
+                await Assert.That(session.StepJournal[^1].Preview).IsEqualTo("await PrepareAsync();");
+                await Assert.That(session.StepJournal[^1].CanEdit).IsFalse();
 
-                await overlay.OpenMethodPickerAsync(button, editedStepId: null);
+                await overlay.OpenMethodPickerAsync();
                 session.RegisterKeyboardInputForTesting(search);
                 search.Text = "ab";
                 FindChoice(overlay, "Finish").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -333,8 +395,13 @@ public sealed partial class RecorderScenarioDestinationTests
                 PressMethodKey(overlay, Key.Escape);
                 session.RegisterKeyboardInputForTesting(results);
                 results.SelectedIndex = 0;
-                await Assert.That(session.StepJournal[4].Preview).IsEqualTo(
-                    "Page.SearchAndSelect(static page => page.ScenarioSearch, \"ab\", \"Chosen label\");");
+                const string searchStatement = "Page.SearchAndSelect(static page => page.ScenarioSearch, \"ab\", \"Chosen label\");";
+                var searchStep = session.StepJournal[4];
+                await Assert.That(searchStep.Preview.Split(" // ", 2)[0]).IsEqualTo(searchStatement);
+                await Assert.That(searchStep.CanPersist).IsTrue().Because(searchStep.StatusMessage);
+                await overlay.OpenMethodPickerAsync();
+                FindChoice(overlay, "FromRoot").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Assert.That(MethodStepWarning(overlay, session.StepJournal[^1].StepId)).Contains("внутри шага 1: Start()");
 
                 session.Stop();
                 var savedPath = project.SourcePath("Recorded/MethodScenarios.RecorderScenarios.g.cs");
@@ -353,19 +420,37 @@ public sealed partial class RecorderScenarioDestinationTests
                     await Assert.That(saved.Success).IsTrue().Because(saved.Message);
                     await Assert.That(notificationsAfterWrite).IsGreaterThan(0);
                     var source = await File.ReadAllTextAsync(savedPath);
-                    await Assert.That(source).Contains("await this.PrepareAsync();");
-                    await Assert.That(source).Contains("Page.SearchAndSelect(static page => page.ScenarioSearch, \"ab\", \"Chosen label\");");
+                    await Assert.That(source).Contains("await PrepareAsync();");
+                    await Assert.That(source).DoesNotContain("Finish();");
+                    await Assert.That(source).Contains(searchStatement);
+                    await Assert.That(source).Contains("FromRoot();");
+                    await Assert.That(source).DoesNotContain("также вызывается");
                 }
                 finally
                 {
                     session.SessionChanged -= RejectNotificationAfterWrite;
                 }
+
+                var context = MethodContext(project);
+                var catalog = await ReadMethodCatalogAsync(project, context);
+                RecordedStep[] draftCalls = [Call(catalog, "Start"), Call(catalog, "FromRoot"), Call(catalog, "FromRoot")];
+                var autosave = await project.AutosaveAsync(context, draftCalls);
+                await Assert.That(autosave.Success).IsTrue().Because(autosave.Message);
+                session.Clear();
+                await Assert.That(session.TrySetScenarioName(context.ScenarioName)).IsTrue();
+                await Assert.That(await session.RestoreAutosaveAsync()).IsTrue();
+                await Assert.That(overlay.MethodPickerContentForTesting).IsNull();
+                await Assert.That(MethodStepWarning(overlay, draftCalls[0].StepId)).Contains("также добавлен в шаге 2");
+                await Assert.That(MethodStepWarning(overlay, draftCalls[2].StepId)).Contains("Повторный вызов FromRoot()");
+                await Assert.That(session.PersistableStepCount).IsEqualTo(3);
             }
             finally
             {
                 recorderWindow.Close();
                 app.Close();
             }
+
+            return true;
         }, CancellationToken.None);
     }
 
@@ -384,6 +469,20 @@ public sealed partial class RecorderScenarioDestinationTests
     {
         var picker = (StackPanel)overlay.MethodPickerContentForTesting!;
         picker.Children.OfType<TextBox>().Single().RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key });
+    }
+
+    private static string ChoiceLabel(RecorderOverlay overlay, string name)
+    {
+        var button = FindChoice(overlay, name);
+        return AutomationProperties.GetName(button) ?? button.Content?.ToString() ?? string.Empty;
+    }
+
+    private static string MethodStepWarning(RecorderOverlay overlay, Guid stepId)
+    {
+        var card = overlay.GetControl<Panel>("StepJournalPanel").Children.OfType<Border>().Single(border => Equals(border.Tag, stepId));
+        return ((StackPanel)card.Child!).Children.OfType<TextBlock>()
+            .SingleOrDefault(text => text.IsVisible && AutomationProperties.GetAutomationId(text) == $"RecorderStepMethodWarning_{stepId:N}")?.Text
+            ?? string.Empty;
     }
 
     private static RecordedStep Call(AuthoringMethodCatalog catalog, string name) =>
@@ -437,7 +536,7 @@ public sealed partial class RecorderScenarioDestinationTests
                 </Project>
                 """),
             new("Methods.cs", MethodScenarios + (includeOther ? "\npublic partial class OtherScenarios { private void OtherOnly() {} }" : "")),
-            RecorderScenarioDestinationSources.MainWindowPage,
+            RecorderScenarioDestinationSources.CompilableMainWindowPage,
             new("Excluded.cs", "namespace Sample.Authoring.Tests; public partial class MethodScenarios<T> { private void Excluded() {} }"),
             new("HiddenInProject.cs", "namespace Sample.Authoring.Tests; public partial class MethodScenarios<T> { private void HiddenInProject() {} }"));
     }
@@ -458,12 +557,23 @@ public sealed partial class RecorderScenarioDestinationTests
         public class MethodBase<TSession> : MethodRoot
         {
             protected async Task PrepareAsync() { await Task.Yield(); Trace += "B"; }
+            protected void Setup() => FromRoot();
+            protected void Batch() => Setup();
+            protected void ConditionalSetup() { if (Trace.Length == 0) Setup(); }
+            protected void SetupElsewhere() => new MethodBase<TSession>().Setup();
+            protected void SetupInDebug()
+            {
+        #if DEBUG
+                Setup();
+        #endif
+            }
         }
 
         public partial class MethodScenarios<T> : MethodBase<T>
         {
             private const string DesktopUiConstraint = "DesktopUi";
-            private void Start() { Trace += "A"; }
+            private Sample.Authoring.Pages.MainWindowPage Page => null!;
+            private void Start() { FromRoot(); Trace += "A"; }
             private void Finish()
             {
                 if (Trace != "AB") throw new System.InvalidOperationException(Trace);

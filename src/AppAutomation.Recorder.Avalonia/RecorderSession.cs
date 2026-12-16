@@ -746,6 +746,7 @@ internal sealed partial class RecorderSession :
         {
             _scenarioTarget.RestoreDraft(result.DraftIdentity);
         }
+        RememberMethodChoicesForJournal(result.MethodChoices);
 
         var graphValidation = ApplyScenarioGraphValidation();
         UpdateLatestPreviewFromSteps();
@@ -6131,7 +6132,7 @@ internal sealed partial class RecorderSession :
             step.ReviewState,
             step.FailureCode,
             step.LastValidationAt,
-            !step.IsIgnored && (step.ActionKind == RecordedActionKind.CallMethod || RecorderStepEditService.CanEdit(step)));
+            !step.IsIgnored && RecorderStepEditService.CanEdit(step));
     }
 
     private static RecorderStepReviewState ResolveReviewState(RecordedStep step)

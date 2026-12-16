@@ -3,12 +3,14 @@ using System.Xml;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace AppAutomation.Recorder.Avalonia.SourceScanning;
 
 internal sealed record RecorderMethodChoice(RecordedMethodReference Reference, string DeclaringName)
 {
     public string Name => Reference.Name;
+    public IReadOnlyList<RecordedMethodReference> DirectCalls { get; init; } = [];
 }
 
 internal sealed record AuthoringMethodCatalog(
@@ -33,11 +35,12 @@ internal sealed record AuthoringMethodCatalog(
         return Choices.Any(choice => choice.Reference == reference)
             ? null
             : $"Method '{reference.Name}' could not be verified for '{ScenarioDisplayName}' across its build configurations. "
-                + (ReferenceWarning is null ? "Edit this step to choose it again." : $"{ReferenceWarning} Then reopen the method list.");
+                + (ReferenceWarning is null ? string.Empty : $"{ReferenceWarning} ")
+                + "Remove this step and add an available method again.";
     }
 
     internal static AuthoringMethodCatalog Read(AuthoringTargetConfiguration target, IEnumerable<string> sources,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool includeDirectCalls = false)
     {
         var scenarioName = $"{target.ScenarioNamespace}.{target.ScenarioClassName}";
         try
@@ -56,14 +59,18 @@ internal sealed record AuthoringMethodCatalog(
             RecorderMethodChoice[]? common = null;
             foreach (var variant in variants)
             {
-                var (choices, error) = Bind(target, scenarioName, projectKey, variant, cancellationToken);
+                var (choices, error) = Bind(target, scenarioName, projectKey, variant, includeDirectCalls, cancellationToken);
                 if (error is not null) return new(scenarioName, [], $"{variant.Configuration}: {error}");
                 if (common is null) common = choices;
                 else
                 {
                     // The generated call is unconditional. The same binding must be valid in each build.
-                    var verified = choices.Select(static choice => choice.Reference).ToHashSet();
-                    common = common.Where(choice => verified.Contains(choice.Reference)).ToArray();
+                    var verified = choices.ToDictionary(static choice => choice.Reference);
+                    common = common.Where(choice => verified.ContainsKey(choice.Reference))
+                        .Select(choice => choice.DirectCalls.Count == 0 ? choice : choice with
+                        {
+                            DirectCalls = choice.DirectCalls.Intersect(verified[choice.Reference].DirectCalls).ToArray()
+                        }).ToArray();
                 }
             }
             return new(scenarioName, common ?? [], Error: common is { Length: > 0 } ? null : referenceWarning,
@@ -78,7 +85,8 @@ internal sealed record AuthoringMethodCatalog(
     }
 
     private static (RecorderMethodChoice[] Choices, string? Error) Bind(AuthoringTargetConfiguration target,
-        string scenarioName, string projectKey, AuthoringCompilationVariant variant, CancellationToken cancellationToken)
+        string scenarioName, string projectKey, AuthoringCompilationVariant variant, bool includeDirectCalls,
+        CancellationToken cancellationToken)
     {
         var compilation = variant.Compilation;
         var declarations = compilation.SyntaxTrees.SelectMany(tree =>
@@ -127,7 +135,7 @@ internal sealed record AuthoringMethodCatalog(
         var model = compilation.GetSemanticModel(probe);
         var hierarchy = Inheritance(validatedScenario).ToArray();
         var calls = probe.GetRoot(cancellationToken).DescendantNodes().OfType<InvocationExpressionSyntax>().ToArray();
-        var bound = new List<(int Depth, RecorderMethodChoice Choice)>();
+        var bound = new List<(int Depth, RecorderMethodChoice Choice, IMethodSymbol Method)>();
         for (var index = 0; index + 2 < calls.Length; index += 3)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -144,14 +152,76 @@ internal sealed record AuthoringMethodCatalog(
             var reference = new RecordedMethodReference(projectKey, scenarioType, method.ContainingAssembly.Identity.Name,
                 method.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), method.Name,
                 method.IsStatic ? receiver : null, ReturnsTask: !method.ReturnsVoid);
-            bound.Add((depth, new(reference, method.ContainingType.Name)));
+            bound.Add((depth, new(reference, method.ContainingType.Name), method));
         }
 
-        return (bound.OrderBy(static candidate => candidate.Depth)
+        var ordered = bound.OrderBy(static candidate => candidate.Depth)
             .ThenBy(static candidate => candidate.Choice.Name, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(static candidate => candidate.Choice.Name, StringComparer.Ordinal)
-            .Select(static candidate => candidate.Choice).ToArray(), null);
+            .ThenBy(static candidate => candidate.Choice.Name, StringComparer.Ordinal);
+        if (!includeDirectCalls) return (ordered.Select(static candidate => candidate.Choice).ToArray(), null);
+
+        var references = new Dictionary<IMethodSymbol, RecordedMethodReference>(SymbolEqualityComparer.Default);
+        foreach (var entry in bound) references.Add(InvocationIdentity(entry.Method), entry.Choice.Reference);
+        var sourceModels = new Dictionary<SyntaxTree, SemanticModel>();
+        return (ordered.Select(entry => entry.Choice with
+        {
+            DirectCalls = ReadDirectCalls(entry.Method, references, GetSourceModel, cancellationToken)
+        }).ToArray(), null);
+
+        SemanticModel GetSourceModel(SyntaxTree tree)
+        {
+            if (!sourceModels.TryGetValue(tree, out var sourceModel))
+                sourceModels.Add(tree, sourceModel = compilation.GetSemanticModel(tree));
+            return sourceModel;
+        }
     }
+
+    private static RecordedMethodReference[] ReadDirectCalls(IMethodSymbol method,
+        IReadOnlyDictionary<IMethodSymbol, RecordedMethodReference> choices, Func<SyntaxTree, SemanticModel> getModel,
+        CancellationToken cancellationToken)
+    {
+        if (!HasFixedDispatch(method)) return [];
+        var matches = new HashSet<RecordedMethodReference>();
+        foreach (var syntax in (method.PartialImplementationPart ?? method).OriginalDefinition.DeclaringSyntaxReferences)
+        {
+            if (syntax.GetSyntax(cancellationToken) is not MethodDeclarationSyntax declaration) continue;
+            var model = getModel(declaration.SyntaxTree);
+            foreach (var expression in DirectExpressions(declaration))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var call = expression;
+                while (call is AwaitExpressionSyntax or ParenthesizedExpressionSyntax)
+                    call = call is AwaitExpressionSyntax awaited ? awaited.Expression : ((ParenthesizedExpressionSyntax)call).Expression;
+                if (call is not InvocationExpressionSyntax invocation
+                    || model.GetOperation(invocation, cancellationToken) is not IInvocationOperation { TargetMethod: { } invoked } operation
+                    || !HasFixedDispatch(invoked)
+                    || !invoked.IsStatic && (operation.Instance is not IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance }
+                        || invocation.Expression is MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax })
+                    || !choices.TryGetValue(InvocationIdentity(invoked), out var reference)) continue;
+                matches.Add(reference);
+            }
+        }
+        return matches.ToArray();
+    }
+
+    private static IEnumerable<ExpressionSyntax> DirectExpressions(MethodDeclarationSyntax declaration)
+    {
+        if (declaration.ExpressionBody is { } body) yield return body.Expression;
+        if (declaration.Body is not { } block) yield break;
+        foreach (var statement in block.Statements)
+        {
+            if (statement is ExpressionStatementSyntax expression) yield return expression.Expression;
+            if (statement is ReturnStatementSyntax { Expression: { } returned }) yield return returned;
+            if (statement is ReturnStatementSyntax or ThrowStatementSyntax) yield break;
+        }
+    }
+
+    // A call on this uses the same inherited declaration even when the scenario substitutes its type parameters.
+    // A static call can belong to a different closed generic type, so keep its constructed symbol.
+    private static IMethodSymbol InvocationIdentity(IMethodSymbol method) => method.IsStatic ? method : method.OriginalDefinition;
+
+    private static bool HasFixedDispatch(IMethodSymbol method) => method.IsStatic || method.IsSealed || method.ContainingType.IsSealed
+        || !method.IsVirtual && !method.IsOverride && !method.IsAbstract;
 
     private static IEnumerable<INamedTypeSymbol> Inheritance(INamedTypeSymbol scenario)
     {

@@ -12,8 +12,9 @@ internal sealed record RecordedMethodReference(
     string? StaticReceiver,
     bool ReturnsTask)
 {
-    internal string Statement => (ReturnsTask ? "await " : string.Empty)
-        + CreateInvocation(Name, StaticReceiver) + ";";
+    internal string FormatStatement(bool qualifyInstance = true) => (ReturnsTask ? "await " : string.Empty)
+        + (StaticReceiver is null && !qualifyInstance ? $"{EscapeIdentifier(Name)}()" : CreateInvocation(Name, StaticReceiver))
+        + ";";
 
     internal bool IsWellFormed =>
         !string.IsNullOrWhiteSpace(ProjectKey)

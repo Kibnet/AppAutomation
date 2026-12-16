@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Xml.Linq;
 using AppAutomation.Abstractions;
 using AppAutomation.FlaUI.Automation;
 using AppAutomation.FlaUI.Session;
@@ -309,8 +310,11 @@ public sealed class DotnetDebugRecorderDesktopSmokeTests
         DesktopUiAvailabilityGuard.SkipIfUnavailable();
 
         const string scenarioName = "MainWindowScenariosBase";
-        using var outputDirectory = TemporaryDirectory.Create("DotnetDebugRecorderInteractive");
-        using var session = DesktopAppSession.Launch(CreateInteractiveRecorderLaunchOptions(outputDirectory.FullPath));
+        using var workspace = TemporaryDirectory.Create("DotnetDebugRecorderInteractive");
+        var authoringProject = workspace.CreateDirectory("Authoring");
+        CopyInteractiveAuthoringProject(ResolveAuthoringProjectDirectory(), authoringProject);
+        var outputDirectory = Path.Combine(authoringProject, "Recorded");
+        using var session = DesktopAppSession.Launch(CreateInteractiveRecorderLaunchOptions(authoringProject, outputDirectory));
         using var automation = new UIA3Automation();
         var overlayWindow = UiWait.Until(
             () => automation.GetDesktop()
@@ -423,7 +427,7 @@ public sealed class DotnetDebugRecorderDesktopSmokeTests
             previews => previews.Any(preview => preview.Text.Contains(numberEntry, StringComparison.Ordinal)),
             "Recorder did not capture the number entry or make Stop available after autosave.");
 
-        const string methodCall = "this.SelectMathTab();";
+        const string methodCall = "SelectMathTab();";
         global::AppAutomation.FlaUI.Input.DesktopPointer.Click(FindElement(overlayWindow, session, "RecorderCallMethod"));
         AutomationElement? FindMethodControl(string automationId)
         {
@@ -453,7 +457,7 @@ public sealed class DotnetDebugRecorderDesktopSmokeTests
             "Recorder did not stop and make Save available.");
         saveButton.Invoke();
 
-        var selectedOutputDirectory = Path.Combine(outputDirectory.FullPath, "UIAutomationTests");
+        var selectedOutputDirectory = Path.Combine(outputDirectory, "UIAutomationTests");
         var scenarioPath = await WaitForScenarioFileAsync(
             selectedOutputDirectory,
             scenarioName,
@@ -470,6 +474,7 @@ public sealed class DotnetDebugRecorderDesktopSmokeTests
                 @"\bMainWindowScenariosBase_\d{8}_\d{6}\(")).IsTrue();
             await Assert.That(scenarioSource).Contains(numberEntry);
             await Assert.That(scenarioSource).Contains(methodCall);
+            await Assert.That(scenarioSource).DoesNotContain("this.SelectMathTab();");
             await Assert.That(scenarioSource.IndexOf(methodCall, StringComparison.Ordinal))
                 .IsGreaterThan(scenarioSource.IndexOf(numberEntry, StringComparison.Ordinal));
             await Assert.That(Regex.Matches(scenarioSource, Regex.Escape(methodCall)).Count).IsEqualTo(1);
@@ -915,7 +920,28 @@ public sealed class DotnetDebugRecorderDesktopSmokeTests
         return CreateRecorderLaunchOptions(baseOptions, scenarioName, outputDirectory, showOverlay);
     }
 
-    private static DesktopAppLaunchOptions CreateInteractiveRecorderLaunchOptions(string outputDirectory)
+    private static void CopyInteractiveAuthoringProject(string source, string destination)
+    {
+        var solutionRoot = Path.GetFullPath(Path.Combine(source, "..", ".."));
+        foreach (var buildFile in new[] { "Directory.Build.props", "Directory.Packages.props" })
+            File.Copy(Path.Combine(solutionRoot, buildFile), Path.Combine(destination, buildFile));
+
+        var projectPath = Directory.GetFiles(source, "*.csproj").Single();
+        var project = XDocument.Load(projectPath);
+        foreach (var reference in project.Descendants("ProjectReference").Attributes("Include"))
+            reference.Value = Path.GetFullPath(reference.Value, source);
+        project.Save(Path.Combine(destination, Path.GetFileName(projectPath)));
+
+        foreach (var sourceDirectory in new[] { "Pages", "Tests" })
+        foreach (var sourceFile in Directory.EnumerateFiles(Path.Combine(source, sourceDirectory), "*.cs", SearchOption.AllDirectories))
+        {
+            var destinationFile = Path.Combine(destination, Path.GetRelativePath(source, sourceFile));
+            Directory.CreateDirectory(Path.GetDirectoryName(destinationFile)!);
+            File.Copy(sourceFile, destinationFile);
+        }
+    }
+
+    private static DesktopAppLaunchOptions CreateInteractiveRecorderLaunchOptions(string authoringProject, string outputDirectory)
     {
         var baseOptions = DotnetDebugAppLaunchHost.CreateDesktopLaunchOptions(buildConfiguration: "Debug");
         var environmentVariables = new Dictionary<string, string?>(baseOptions.EnvironmentVariables, StringComparer.Ordinal)
@@ -923,7 +949,7 @@ public sealed class DotnetDebugRecorderDesktopSmokeTests
             [RecorderEnabledEnvironmentVariable] = "1",
             [RecorderScenarioEnvironmentVariable] = null,
             [RecorderOutputDirectoryEnvironmentVariable] = Path.GetFullPath(outputDirectory),
-            [RecorderAuthoringProjectEnvironmentVariable] = ResolveAuthoringProjectDirectory(),
+            [RecorderAuthoringProjectEnvironmentVariable] = authoringProject,
             [RecorderOverlayEnvironmentVariable] = "1",
             [RecorderDiagnosticsEnvironmentVariable] = "0"
         };

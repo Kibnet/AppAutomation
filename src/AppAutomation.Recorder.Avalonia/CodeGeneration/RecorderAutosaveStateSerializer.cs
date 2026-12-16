@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using AppAutomation.Recorder.Avalonia.SourceScanning;
 
 namespace AppAutomation.Recorder.Avalonia.CodeGeneration;
 
@@ -203,6 +204,8 @@ internal sealed record RecorderAutosaveRestoreResult(
     string? DraftIdentity,
     IReadOnlyList<RecordedStep> Steps)
 {
+    internal IReadOnlyList<RecorderMethodChoice> MethodChoices { get; init; } = [];
+
     public static RecorderAutosaveRestoreResult NotFound(string message) =>
         new(false, false, message, null, Array.Empty<RecordedStep>());
 

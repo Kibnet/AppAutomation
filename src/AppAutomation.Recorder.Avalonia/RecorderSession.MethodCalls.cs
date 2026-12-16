@@ -2,10 +2,25 @@ using AppAutomation.Recorder.Avalonia.SourceScanning;
 
 namespace AppAutomation.Recorder.Avalonia;
 
+internal readonly record struct RecorderMethodCallPosition(int StepNumber, RecordedMethodReference Reference);
+
 internal sealed partial class RecorderSession
 {
+    private (string Target, IReadOnlyList<RecorderMethodChoice> Choices)? _methodChoicesForJournal;
+
     internal bool HasAuthoringProject => !string.IsNullOrWhiteSpace(_options.AuthoringProjectDirectory);
     internal string MethodCallTarget => _scenarioTarget.DraftIdentity;
+    internal long MethodCallJournalRevision => _journal.ContentRevision;
+    internal IReadOnlyList<RecorderMethodChoice> MethodChoicesForJournal =>
+        _methodChoicesForJournal is { } catalog && catalog.Target == MethodCallTarget ? catalog.Choices : [];
+
+    internal void RememberMethodChoicesForJournal(IReadOnlyList<RecorderMethodChoice> choices) =>
+        _methodChoicesForJournal = (MethodCallTarget, choices);
+
+    internal RecorderMethodCallPosition[] ReadMethodCallPositions() => Steps
+        .Select(static (step, index) => (step, number: index + 1))
+        .Where(static entry => entry.step is { ActionKind: RecordedActionKind.CallMethod, IsIgnored: false, CanPersist: true, MethodCall: not null })
+        .Select(static entry => new RecorderMethodCallPosition(entry.number, entry.step.MethodCall!)).ToArray();
 
     internal string? MethodCallBlockedReason
     {
@@ -36,7 +51,7 @@ internal sealed partial class RecorderSession
         return _codeGenerator.ReadMethodsAsync(_window, _options, target, cancellationToken);
     }
 
-    internal bool TrySetMethodCall(string target, RecorderMethodChoice choice, Guid? editedStepId, out string? error)
+    internal bool TryAppendMethodCall(string target, RecorderMethodChoice choice, out string? error)
     {
         error = MethodCallBlockedReason;
         if (error is not null) return false;
@@ -62,13 +77,6 @@ internal sealed partial class RecorderSession
             return false;
         }
 
-        var editedIndex = editedStepId is { } stepId ? _journal.IndexOf(stepId) : -1;
-        if (editedStepId is not null && (editedIndex < 0 || !IsMethodCall(editedStepId.Value) || Steps[editedIndex].IsIgnored))
-        {
-            error = "Шаг больше недоступен для редактирования.";
-            return false;
-        }
-
         _persistence.SuspendAutosave();
         try
         {
@@ -88,32 +96,16 @@ internal sealed partial class RecorderSession
             }
 
             var step = new RecordedStep(RecordedActionKind.CallMethod, TargetControl: null,
-                StepId: editedStepId ?? Guid.NewGuid(), LastValidationAt: DateTimeOffset.UtcNow)
+                StepId: Guid.NewGuid(), LastValidationAt: DateTimeOffset.UtcNow)
             {
                 MethodCall = choice.Reference
             };
-            if (editedIndex < 0)
-            {
-                _journal.Add(step);
-                _lastFingerprint = string.Empty;
-            }
-            else
-            {
-                editedIndex = _journal.IndexOf(editedStepId!.Value);
-                if (editedIndex < 0)
-                {
-                    error = "Шаг больше недоступен для редактирования.";
-                    return false;
-                }
-                _journal.Replace(editedIndex, step);
-            }
+            _journal.Add(step);
+            _lastFingerprint = string.Empty;
 
             var validation = ApplyScenarioGraphValidation();
             UpdateLatestPreviewFromSteps();
-            SetStatusAfterGraphValidation(validation, editedStepId is null
-                    ? $"Вызов {choice.Name}() добавлен в сценарий."
-                    : $"Шаг обновлён: {choice.Name}().",
-                RecorderValidationStatus.Valid);
+            SetStatusAfterGraphValidation(validation, $"Вызов {choice.Name}() добавлен в сценарий.", RecorderValidationStatus.Valid);
             RequestAutosaveIfRecording();
             return true;
         }

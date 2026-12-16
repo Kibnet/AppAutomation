@@ -1877,9 +1877,10 @@ internal sealed partial class RecorderOverlay : UserControl
             return;
         }
 
+        var methodWarnings = ReadMethodStepWarnings();
         for (var index = 0; index < entries.Length; index++)
         {
-            _stepJournalPanel.Children.Add(CreateStepJournalItem(entries[index], index + 1));
+            _stepJournalPanel.Children.Add(CreateStepJournalItem(entries[index], index + 1, methodWarnings.GetValueOrDefault(index + 1)));
         }
 
         _renderedJournalEntryCount = entries.Length;
@@ -1889,7 +1890,7 @@ internal sealed partial class RecorderOverlay : UserControl
         }
     }
 
-    private Control CreateStepJournalItem(RecorderStepJournalEntry entry, int displayNumber)
+    private Control CreateStepJournalItem(RecorderStepJournalEntry entry, int displayNumber, IReadOnlyList<string>? methodWarnings)
     {
         var border = new Border
         {
@@ -2005,6 +2006,17 @@ internal sealed partial class RecorderOverlay : UserControl
 
         container.Children.Add(header);
         container.Children.Add(preview);
+        if (methodWarnings is not null)
+        {
+            var warning = new TextBlock
+            {
+                Text = string.Join(Environment.NewLine, methodWarnings),
+                Foreground = GetBrush("RecorderWarning"),
+                TextWrapping = TextWrapping.Wrap
+            };
+            AutomationProperties.SetAutomationId(warning, $"RecorderStepMethodWarning_{entry.StepId:N}");
+            container.Children.Add(warning);
+        }
         container.Children.Add(actions);
         if (_activeStepEditDraft?.StepId == entry.StepId)
         {
@@ -2027,13 +2039,6 @@ internal sealed partial class RecorderOverlay : UserControl
 
     private void OnEditStepClick(object? sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: Guid methodStepId } methodEdit
-            && _session is RecorderSession recorder && recorder.IsMethodCall(methodStepId))
-        {
-            _ = OpenMethodPickerAsync(methodEdit, methodStepId);
-            return;
-        }
-
         if (sender is not Button { Tag: Guid stepId } || _stepEditingDetails is null)
         {
             return;

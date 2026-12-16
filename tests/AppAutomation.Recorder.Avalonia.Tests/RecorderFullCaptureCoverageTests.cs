@@ -46,7 +46,7 @@ public sealed class RecorderFullCaptureCoverageTests
                     RecordedActionKind.CaptureCheckpoint => preview.Contains("var ", StringComparison.Ordinal),
                     RecordedActionKind.CaptureCopiedValue => preview.Contains("CopyTextToClipboardAsync", StringComparison.Ordinal),
                     RecordedActionKind.AssertValue => preview.Contains("Assert.That", StringComparison.Ordinal),
-                    RecordedActionKind.CallMethod => preview == "await this.PrepareAsync();" && findings.Count == 0,
+                    RecordedActionKind.CallMethod => preview == "await PrepareAsync();" && findings.Count == 0,
                     _ => preview.Contains($"Page.{step.ActionKind}(", StringComparison.Ordinal)
                 };
                 await Assert.That(rendersExpectedShape).IsEqualTo(true);
