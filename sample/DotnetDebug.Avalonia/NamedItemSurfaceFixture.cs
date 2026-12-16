@@ -160,7 +160,8 @@ public static class NamedItemSurfaceFixture
             public void UpdateChildren() => InvalidateChildren();
         }
 
-        private sealed class LinePeer(EquipmentSurface owner, Equipment item) : AutomationPeer
+        // The visual owner converts these virtual rows' window-relative bounds to screen coordinates for UIA.
+        private sealed class LinePeer(EquipmentSurface owner, Equipment item) : ControlAutomationPeer(owner)
         {
             private AutomationPeer? _parent;
 

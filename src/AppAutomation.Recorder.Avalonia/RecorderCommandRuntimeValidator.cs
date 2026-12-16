@@ -434,6 +434,12 @@ internal sealed class RecorderCommandRuntimeValidator
         RecordedStep step,
         RecorderRuntimeValidationTarget target)
     {
+        if (step.GeneratedValueKind == RecorderGeneratedValueKind.Number && step.GeneratedValueId is not null)
+        {
+            foreach (var finding in ValidateControlType(step, target, UiControlType.Spinner)) yield return finding;
+            yield break; // The numeric payload comes from the validated scenario variable, not a recorded literal.
+        }
+
         foreach (var finding in ValidateControlType(step, target, [UiControlType.Spinner, UiControlType.TextBox]))
         {
             yield return finding;

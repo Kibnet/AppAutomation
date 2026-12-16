@@ -21,6 +21,7 @@ internal sealed class RecorderStepEditor : Border
     private readonly TextBlock _codePreview;
     private readonly Button _applyButton;
     private TextBox? _variableName;
+    private RecorderNumberOptionsEditor? _generatedNumber;
     private ComboBox? _checkpointValueKind;
     private ComboBox? _textTransformMode;
     private TextBox? _textSeparator;
@@ -134,6 +135,11 @@ internal sealed class RecorderStepEditor : Border
         {
             AddTargetField(fields, "Actual target", draft.ControlName, "Change target", () => retarget(RecorderStepRetargetRole.AssertionTarget));
             BuildAssertionFields(fields, draft, retarget);
+        }
+        else if (draft.GeneratedNumberOptions is { } numberOptions)
+        {
+            _generatedNumber = new RecorderNumberOptionsEditor(numberOptions);
+            fields.Children.Add(_generatedNumber);
         }
         else if (draft.EditKind is not (RecorderStepEditKind.GeneratedValue or RecorderStepEditKind.CopiedValue))
         {
@@ -285,6 +291,7 @@ internal sealed class RecorderStepEditor : Border
 
         deferredPreview.Tick += (_, _) => RefreshPreview();
         DetachedFromVisualTree += (_, _) => deferredPreview.Stop();
+        if (_generatedNumber is not null) _generatedNumber.Changed += SchedulePreview;
 
         foreach (var input in new[]
                  {
@@ -866,6 +873,16 @@ internal sealed class RecorderStepEditor : Border
                     .Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .ToArray()
         };
+
+        if (_generatedNumber is not null)
+        {
+            if (_generatedNumber.Options is not { } options)
+            {
+                error = _generatedNumber.Error;
+                return false;
+            }
+            draft = draft with { GeneratedNumberOptions = options };
+        }
 
         if (_textTransformMode is not null)
         {

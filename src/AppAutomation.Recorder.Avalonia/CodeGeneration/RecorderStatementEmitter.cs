@@ -157,7 +157,8 @@ internal static class RecorderStatementEmitter
         IReadOnlyDictionary<string, string>? controlPropertyNames = null,
         SpinnerKeyVariables? spinnerKeyVariables = null,
         IReadOnlyDictionary<Guid, RecorderNumericType>? numericTypes = null,
-        RecorderGridTargetVariables? gridTargets = null)
+        RecorderGridTargetVariables? gridTargets = null,
+        IReadOnlyDictionary<Guid, RecordedNumberOptions>? generatedNumbers = null)
     {
         spinnerKeyVariables ??= CreateSpinnerKeyVariables(
             checkpointVariables,
@@ -200,13 +201,15 @@ internal static class RecorderStatementEmitter
                 controlPropertyNames,
                 rowVariables,
                 spinnerKeyVariables,
-                numericTypes),
+                numericTypes,
+                generatedNumbers),
             RecordedActionKind.EnterText => GenerateEnterTextStatement(
                 step,
                 propertyName,
                 generatedValueVariables,
                 copiedValueVariables,
-                generatedValueSeriesVariable),
+                generatedValueSeriesVariable,
+                generatedNumbers),
             RecordedActionKind.ClickButton => $"Page.ClickButton(static page => page.{propertyName});",
             RecordedActionKind.DoubleClickNamedItem => $"Page.DoubleClickNamedItem(static page => page.{propertyName}, \"{EscapeString(step.StringValue ?? string.Empty)}\");",
             RecordedActionKind.SetChecked => $"Page.SetChecked(static page => page.{propertyName}, {FormatBoolean(step.BoolValue)});",
@@ -214,6 +217,8 @@ internal static class RecorderStatementEmitter
             RecordedActionKind.SelectComboItem => $"Page.SelectComboItem(static page => page.{propertyName}, \"{EscapeString(step.StringValue ?? string.Empty)}\");",
             RecordedActionKind.SelectListBoxItem => $"Page.SelectListBoxItem(static page => page.{propertyName}, \"{EscapeString(step.StringValue ?? string.Empty)}\");",
             RecordedActionKind.SetSliderValue => $"Page.SetSliderValue(static page => page.{propertyName}, {FormatDouble(step.DoubleValue)});",
+            RecordedActionKind.SetSpinnerValue when step.GeneratedValueId is not null =>
+                GenerateGeneratedInputStatement(step, propertyName, generatedValueVariables, generatedValueSeriesVariable, generatedNumbers),
             RecordedActionKind.SetSpinnerValue => $"Page.SetSpinnerValue(static page => page.{propertyName}, {FormatDouble(step.DoubleValue)});",
             RecordedActionKind.SetMultiItemSpinnerValue when !step.CanPersist =>
                 $"Page.SetMultiItemSpinnerValue(static page => page.{propertyName}, \"{EscapeString(step.RepeatedItemKey ?? string.Empty)}\", {FormatDouble(step.DoubleValue)});",
@@ -450,7 +455,8 @@ internal static class RecorderStatementEmitter
         IReadOnlyDictionary<string, string>? controlPropertyNames,
         GridRowVariableNames rowVariables,
         SpinnerKeyVariables spinnerKeyVariables,
-        IReadOnlyDictionary<Guid, RecorderNumericType>? numericTypes)
+        IReadOnlyDictionary<Guid, RecorderNumericType>? numericTypes,
+        IReadOnlyDictionary<Guid, RecordedNumberOptions>? generatedNumbers)
     {
         if (step.Control.ControlType == UiControlType.ComboBoxFilter
             && step.ValueKind == RecorderValueKind.StringSet
@@ -547,6 +553,28 @@ internal static class RecorderStatementEmitter
             {
                 throw new InvalidOperationException(
                     $"Assertion references unvalidated generated value '{generatedValueId}'.");
+            }
+
+            if (generatedNumbers?.TryGetValue(generatedValueId, out var options) == true)
+            {
+                if (step.ValueKind != RecorderValueKind.Number)
+                    expected = FormatGeneratedNumberText(expected, options);
+                else if (step.ValueAccessorKind == RecorderValueAccessorKind.NumericText
+                         && step.NumericType is RecorderNumericType.Decimal or RecorderNumericType.Integer)
+                {
+                    if (step.TextTransform is null)
+                        actual = step.NumericType == RecorderNumericType.Decimal
+                            ? $"NumericDisplayValueReader.ReadDecimal(Page.{propertyName})"
+                            : $"NumericDisplayValueReader.ReadInteger(Page.{propertyName})";
+                    if (step.NumericType == RecorderNumericType.Integer)
+                        actual = $"(decimal)({actual})";
+                }
+                else
+                {
+                    if (step.Control.ControlType == UiControlType.Spinner)
+                        actual = $"NumericDisplayValueReader.ReadSpinner(Page.{propertyName})";
+                    expected = $"RecordedValueGenerator.ToExactDouble({expected})";
+                }
             }
         }
         else
@@ -776,7 +804,8 @@ internal static class RecorderStatementEmitter
         string propertyName,
         IReadOnlyDictionary<Guid, string> generatedValueVariables,
         IReadOnlyDictionary<Guid, string> copiedValueVariables,
-        string? generatedValueSeriesVariable)
+        string? generatedValueSeriesVariable,
+        IReadOnlyDictionary<Guid, RecordedNumberOptions>? generatedNumbers)
     {
         if (step.InputCopiedValueId is { } copiedValueId)
         {
@@ -789,21 +818,35 @@ internal static class RecorderStatementEmitter
             return $"await Page.PasteTextFromClipboardAsync(static page => page.{propertyName}, {copiedVariableName});";
         }
 
-        if (step.GeneratedValueId is not { } generatedValueId)
+        if (step.GeneratedValueId is null)
         {
             return $"Page.EnterText(static page => page.{propertyName}, \"{EscapeString(step.StringValue ?? string.Empty)}\");";
         }
 
+        return GenerateGeneratedInputStatement(step, propertyName, generatedValueVariables, generatedValueSeriesVariable, generatedNumbers);
+    }
+
+    private static string GenerateGeneratedInputStatement(RecordedStep step, string propertyName,
+        IReadOnlyDictionary<Guid, string> generatedValueVariables, string? generatedValueSeriesVariable,
+        IReadOnlyDictionary<Guid, RecordedNumberOptions>? generatedNumbers)
+    {
+        var generatedValueId = step.GeneratedValueId!.Value;
         if (!generatedValueVariables.TryGetValue(generatedValueId, out var variableName))
         {
             throw new InvalidOperationException(
-                $"EnterText references unvalidated generated value '{generatedValueId}'.");
+                $"Input references unvalidated generated value '{generatedValueId}'.");
         }
 
-        var enterText = $"Page.EnterText(static page => page.{propertyName}, {variableName});";
+        var options = generatedNumbers?.GetValueOrDefault(generatedValueId);
+        if (step.GeneratedValueKind == RecorderGeneratedValueKind.Number && options is null)
+            throw new InvalidOperationException($"Input references an unvalidated generated number '{generatedValueId}'.");
+
+        var input = step.ActionKind == RecordedActionKind.SetSpinnerValue
+            ? $"Page.SetSpinnerValueExact(static page => page.{propertyName}, {variableName});"
+            : $"Page.EnterText(static page => page.{propertyName}, {(options is null ? variableName : FormatGeneratedNumberText(variableName, options))});";
         if (!step.DefinesGeneratedValue)
         {
-            return enterText;
+            return input;
         }
 
         if (generatedValueSeriesVariable is null || step.GeneratedValueOrdinal is not > 0)
@@ -813,7 +856,20 @@ internal static class RecorderStatementEmitter
         }
 
         var method = RecorderGeneratedValueFormats.Get(step.GeneratedValueKind).FactoryMethod;
-        return $"var {variableName} = {generatedValueSeriesVariable}.{method}({step.GeneratedValueOrdinal.Value});{Environment.NewLine}{enterText}";
+        var optionsArgument = options is null ? string.Empty : $", {FormatRecordedNumberOptions(options)}";
+        return $"var {variableName} = {generatedValueSeriesVariable}.{method}({step.GeneratedValueOrdinal.Value}{optionsArgument});{Environment.NewLine}{input}";
+    }
+
+    private static string FormatGeneratedNumberText(string variableName, RecordedNumberOptions options) =>
+        $"{variableName}.ToString(\"F{options.FractionDigits}\", global::System.Globalization.CultureInfo.CurrentCulture)";
+
+    private static string FormatRecordedNumberOptions(RecordedNumberOptions options)
+    {
+        static string Number(decimal value) => $"{value.ToString(CultureInfo.InvariantCulture)}m";
+        static string Bool(bool value) => value ? "true" : "false";
+        return options.IntegerDigits is { } digits
+            ? $"RecordedNumberOptions.ByDigits({digits}, fractionDigits: {options.FractionDigits}, sign: RecordedNumberSign.{options.Sign}, allowZero: {Bool(options.AllowZero)}, requireFraction: {Bool(options.RequireFraction)})"
+            : $"RecordedNumberOptions.InRange({Number(options.Minimum!.Value)}, {Number(options.Maximum!.Value)}, fractionDigits: {options.FractionDigits}, step: {(options.Step is { } step ? Number(step) : "null")}, allowZero: {Bool(options.AllowZero)}, requireFraction: {Bool(options.RequireFraction)})";
     }
 
     private static string GenerateEnterSearchStatement(

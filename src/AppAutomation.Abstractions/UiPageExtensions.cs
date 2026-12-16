@@ -540,6 +540,19 @@ public static partial class UiPageExtensions
         Expression<Func<TSelf, ISpinnerControl>> selector,
         double value,
         int timeoutMs = UiOperationTimeoutBudget.EditorDefaultMilliseconds)
+        where TSelf : UiPage => SetSpinnerValueCore(page, selector, value, timeoutMs, exact: false);
+
+    /// <summary>Sets a decimal in a spinner, rejecting lossy conversion and verifying the exact reported value.</summary>
+    public static TSelf SetSpinnerValueExact<TSelf>(
+        this TSelf page,
+        Expression<Func<TSelf, ISpinnerControl>> selector,
+        decimal value,
+        int timeoutMs = UiOperationTimeoutBudget.EditorDefaultMilliseconds)
+        where TSelf : UiPage => SetSpinnerValueCore(page, selector, RecordedValueGenerator.ToExactDouble(value),
+            timeoutMs, exact: true);
+
+    private static TSelf SetSpinnerValueCore<TSelf>(TSelf page, Expression<Func<TSelf, ISpinnerControl>> selector,
+        double value, int timeoutMs, bool exact)
         where TSelf : UiPage
     {
         if (!double.IsFinite(value))
@@ -549,6 +562,7 @@ public static partial class UiPageExtensions
 
         var budget = UiOperationTimeoutBudget.Start(timeoutMs, "spinner");
         var spinner = Resolve(selector, page);
+        double? ReadValue() => exact ? NumericDisplayValueReader.TryReadSpinner(spinner) : spinner.Value;
         WaitUntil(
             page,
             selector,
@@ -561,11 +575,11 @@ public static partial class UiPageExtensions
         WaitUntil(
             page,
             selector,
-            () => SpinnerValuesEqual(spinner.Value, value),
+            () => ReadValue() is { } actual && (exact ? actual == value : SpinnerValuesEqual(actual, value)),
             budget.RemainingMilliseconds,
             $"Spinner '{spinner.AutomationId}' did not reach expected value.",
             expectedValue: value.ToString(CultureInfo.InvariantCulture),
-            lastObservedValueFactory: () => spinner.Value.ToString(CultureInfo.InvariantCulture));
+            lastObservedValueFactory: () => ReadValue()?.ToString(CultureInfo.InvariantCulture) ?? "<unavailable>");
         return page;
     }
 

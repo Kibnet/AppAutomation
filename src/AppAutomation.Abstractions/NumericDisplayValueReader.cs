@@ -1,10 +1,24 @@
 namespace AppAutomation.Abstractions;
 
 /// <summary>
-/// Reads a number displayed in a text control without changing the control's text semantics.
+/// Reads displayed numbers without substituting a value for an unavailable source.
 /// </summary>
 public static class NumericDisplayValueReader
 {
+    /// <summary>Reads the applied numeric value of a spinner. An unreadable or empty value is not zero.</summary>
+    public static double ReadSpinner(ISpinnerControl control)
+    {
+        ArgumentNullException.ThrowIfNull(control);
+        return TryReadSpinner(control)
+            ?? throw new InvalidOperationException($"Spinner '{control.AutomationId}' has no readable applied value.");
+    }
+
+    internal static double? TryReadSpinner(ISpinnerControl control)
+    {
+        var value = control is IAppliedSpinnerValueControl source ? source.ReadAppliedValue() : control.Value;
+        return value is { } number && double.IsFinite(number) ? number : null;
+    }
+
     /// <summary>Reads the current displayed value as an exact decimal.</summary>
     public static decimal ReadDecimal(ITextBoxControl control)
     {

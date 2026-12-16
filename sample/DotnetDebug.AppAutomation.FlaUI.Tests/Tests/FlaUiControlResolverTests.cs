@@ -173,14 +173,17 @@ public sealed class FlaUiControlResolverTests
     public async Task GridRowSetFixtureJoinsTheStaThreadWhenStartupTimesOut()
     {
         Thread? worker = null;
+        var ranOnDispatcher = false;
         using var entered = new ManualResetEventSlim();
         using var exit = new ManualResetEventSlim();
         var startup = Task.Run(() => Assert.Throws<TimeoutException>(() =>
             new GridRowSetDesktopFixture(TimeSpan.FromSeconds(1), () =>
             {
                 worker = Thread.CurrentThread;
+                ranOnDispatcher = SynchronizationContext.Current is System.Windows.Threading.DispatcherSynchronizationContext;
                 entered.Set();
                 exit.Wait(TimeSpan.FromSeconds(4));
+                throw new InvalidOperationException("The startup timeout test must not show a window.");
             })));
         try
         {
@@ -190,6 +193,8 @@ public sealed class FlaUiControlResolverTests
         finally { exit.Set(); }
         var timeout = await startup;
         await Assert.That(timeout).IsNotNull();
+        await Assert.That(timeout!.Message).Contains("running the pre-show hook");
+        await Assert.That(ranOnDispatcher).IsTrue();
         await Assert.That(worker?.IsAlive).IsEqualTo(false);
     }
 
@@ -849,20 +854,6 @@ public sealed class FlaUiControlResolverTests
     }
 
     [Test]
-    public async Task MultiSelectVisibleSelectionSkipsTraversalOnlyWhenSelectionIsComplete()
-    {
-        using (Assert.Multiple())
-        {
-            await Assert.That(FlaUiMultiSelectItemProjections.CanUseVisibleSelection(
-                ["Target"], ["Other", "Target"], ["Other"])).IsTrue();
-            await Assert.That(FlaUiMultiSelectItemProjections.CanUseVisibleSelection(
-                ["Target"], ["Other", "Target"], ["Hidden selection"])).IsFalse();
-            await Assert.That(FlaUiMultiSelectItemProjections.CanUseVisibleSelection(
-                ["Hidden target"], ["Other", "Target"], [])).IsFalse();
-        }
-    }
-
-    [Test]
     [Arguments(false, false)]
     [Arguments(true, false)]
     [Arguments(true, true)]
@@ -1054,9 +1045,10 @@ public sealed class FlaUiControlResolverTests
                 UiLocatorKind.AutomationId,
                 FallbackToName: false));
             items.SetSelectedItems(["Alpha"]);
+            await Assert.That(items.SelectedItems).IsEquivalentTo(["Alpha"]);
 
-            await Assert.That(() => items.SetSelectedItems(["Beta", "Missing"]))
-                .Throws<InvalidOperationException>();
+            var failure = Assert.Throws<InvalidOperationException>(() => items.SetSelectedItems(["Beta", "Missing"]));
+            await Assert.That(failure.Message).Contains("Multi-select items were not found: [Missing]");
             await Assert.That(items.SelectedItems).IsEquivalentTo(["Alpha"]);
         }
         finally

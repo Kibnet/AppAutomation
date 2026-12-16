@@ -38,10 +38,12 @@ public sealed partial class TemplateContentTests
     }
 
     [Test]
-    public async Task AvaloniaConsumerTemplate_UsesCentralAvaloniaHeadlessVersion()
+    [Arguments("Avalonia.Headless")]
+    [Arguments("Avalonia.Skia")]
+    public async Task AvaloniaConsumerTemplate_UsesCentralAvaloniaVersions(string packageId)
     {
         var repoRoot = GetRepoRoot();
-        var centralVersion = GetCentralPackageVersion(repoRoot, "Avalonia.Headless");
+        var centralVersion = GetCentralPackageVersion(repoRoot, packageId);
         var templateProject = Path.Combine(
             repoRoot,
             "src",
@@ -51,10 +53,10 @@ public sealed partial class TemplateContentTests
             "tests",
             "SampleApp.UiTests.Headless",
             "SampleApp.UiTests.Headless.csproj");
-        var templateVersion = GetPackageReferenceVersion(templateProject, "Avalonia.Headless");
+        var templateVersion = GetPackageReferenceVersion(templateProject, packageId);
 
         await Assert.That(templateVersion).IsEqualTo(centralVersion)
-            .Because("the generated headless consumer must not downgrade the runtime required by AppAutomation.Avalonia.Headless.");
+            .Because($"the generated headless consumer must not downgrade {packageId}.");
     }
 
     private static IEnumerable<string> GetTemplateProjectFiles()

@@ -96,6 +96,8 @@ internal sealed record RecorderStepEditDraft(
 
     public TextValueTransform? TextTransform { get; init; }
 
+    public RecordedNumberOptions? GeneratedNumberOptions { get; init; }
+
     public string SourceTextPreview { get; init; } = string.Empty;
 }
 

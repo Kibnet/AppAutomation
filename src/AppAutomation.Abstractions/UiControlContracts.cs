@@ -635,6 +635,11 @@ internal interface ISpinnerValueOperationControl
     void SetValue(double value, UiOperationTimeoutBudget budget);
 }
 
+internal interface IAppliedSpinnerValueControl
+{
+    double? ReadAppliedValue();
+}
+
 internal interface IComboBoxIndexOperationControl
 {
     void SelectByIndex(int index, UiOperationTimeoutBudget budget);

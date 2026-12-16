@@ -422,15 +422,21 @@ internal sealed partial class RecorderOverlay : UserControl
         }
 
         var generate = new MenuItem { Header = "Generate value" };
-        var create = new MenuItem { Header = "New value" };
+        var create = new MenuItem { Header = RecorderGeneratedValueFormats.Get(RecorderGeneratedValueKind.Text).Label };
         create.Click += (_, _) => _generatedValueDetails.BeginGeneratedValueTargetSelection();
         AutomationProperties.SetAutomationId(create, "RecorderGenerateTextValue");
         var generateItems = new List<object> { create };
-        foreach (var kind in Enum.GetValues<RecorderGeneratedValueKind>().Where(static kind => kind != RecorderGeneratedValueKind.Text))
+        foreach (var kind in Enum.GetValues<RecorderGeneratedValueKind>()
+            .Where(static kind => kind != RecorderGeneratedValueKind.Text)
+            .OrderBy(static kind => kind == RecorderGeneratedValueKind.Number ? 0 : 1))
         {
             var item = new MenuItem { Header = RecorderGeneratedValueFormats.Get(kind).Label };
             AutomationProperties.SetAutomationId(item, $"RecorderGenerate{kind}");
-            item.Click += (_, _) => _generatedValueDetails.BeginGeneratedValueTargetSelection(kind: kind);
+            item.Click += (_, _) =>
+            {
+                if (kind == RecorderGeneratedValueKind.Number) ShowGeneratedNumberEditor();
+                else _generatedValueDetails.BeginGeneratedValueTargetSelection(kind: kind);
+            };
             generateItems.Add(item);
         }
 
@@ -462,6 +468,46 @@ internal sealed partial class RecorderOverlay : UserControl
     }
 
     internal MenuFlyout CreateGeneratedValueMenuForTesting() => CreateGeneratedValueMenu();
+
+    private void ShowGeneratedNumberEditor()
+    {
+        if (_generatedValueDetails is null || _generateValueButton is null) return;
+        _generatedValueDetails.CancelGeneratedValueTargetSelection();
+        var flyout = new Flyout();
+        flyout.Content = CreateGeneratedNumberEditor(flyout.Hide);
+        flyout.ShowAt(_generateValueButton);
+    }
+
+    internal Control CreateGeneratedNumberEditorForTesting() => CreateGeneratedNumberEditor(static () => { });
+
+    private Control CreateGeneratedNumberEditor(Action close)
+    {
+        var details = _generatedValueDetails ?? throw new InvalidOperationException("Recorder generated-value details are not attached.");
+        var editor = new RecorderNumberOptionsEditor(RecordedNumberOptions.ByDigits(3), details.PreviewGeneratedNumber);
+        var next = new Button { Content = "Choose field", IsEnabled = editor.Options is not null };
+        var cancel = new Button { Content = "Cancel" };
+        AutomationProperties.SetAutomationId(next, "RecorderNumberChooseField");
+        AutomationProperties.SetAutomationId(cancel, "RecorderNumberCancel");
+        editor.Changed += () => next.IsEnabled = editor.Options is not null;
+        next.Click += (_, _) =>
+        {
+            if (editor.Options is not { } options) return;
+            close();
+            details.BeginGeneratedValueTargetSelection(kind: RecorderGeneratedValueKind.Number, numberOptions: options);
+        };
+        cancel.Click += (_, _) => close();
+        return new StackPanel
+        {
+            Width = 310,
+            Spacing = 7,
+            Children =
+            {
+                new TextBlock { Text = "Generate number", FontWeight = FontWeight.SemiBold },
+                editor,
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { next, cancel } }
+            }
+        };
+    }
 
     private async void OnCopiedValueTargetSelected(
         object? sender,
@@ -717,10 +763,9 @@ internal sealed partial class RecorderOverlay : UserControl
         menu.Items.Add(compareWithCalculated);
 
         var compareWithGenerated = new MenuItem { Header = "Compare with generated value" };
-        var generatedValues = currentValue?.ValueKind is RecorderValueKind.Text or RecorderValueKind.GridCellText
-            ? _generatedValueDetails?.GeneratedValues ?? Array.Empty<RecorderGeneratedValueOption>()
-            : Array.Empty<RecorderGeneratedValueOption>();
-        compareWithGenerated.IsEnabled = generatedValues.Count > 0;
+        var generatedValues = _generatedValueDetails?.GeneratedValues
+            .Where(option => option.CanCompareTo(currentValue?.ValueKind)).ToArray() ?? [];
+        compareWithGenerated.IsEnabled = generatedValues.Length > 0;
         foreach (var generatedValue in generatedValues)
         {
             var generatedValueItem = new MenuItem

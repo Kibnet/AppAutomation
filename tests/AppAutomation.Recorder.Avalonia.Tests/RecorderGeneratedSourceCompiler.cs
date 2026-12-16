@@ -82,6 +82,7 @@ internal static class RecorderGeneratedSourceCompiler
             {
                 public ReplayTextBox PrimaryCode { get; } = new();
                 public ReplayTextBox ConfirmationCode { get; } = new();
+                public ReplaySpinner GeneratedAmount { get; } = new();
             }
             public sealed class ReplayResolver : IUiControlResolver
             {
@@ -96,6 +97,13 @@ internal static class RecorderGeneratedSourceCompiler
                 public bool IsEnabled => true;
                 public string Text { get; set; } = string.Empty;
                 public void Enter(string value) => Text = value;
+            }
+            public sealed class ReplaySpinner : ISpinnerControl
+            {
+                public string AutomationId => "GeneratedAmount";
+                public string Name => AutomationId;
+                public bool IsEnabled => true;
+                public double Value { get; set; }
             }
             """;
         var method = CompileAndLoad(source).GetType("GeneratedTextReplay")!.GetMethod("RunAsync")!;
