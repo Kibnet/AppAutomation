@@ -66,6 +66,7 @@ internal sealed partial class RecorderOverlay : UserControl
         InitializeControls();
         InitializeMediaControls();
         InitializeStepDragDrop();
+        InitializeMethodPicker();
     }
 
     public event EventHandler? ExportRequested;
@@ -1736,6 +1737,7 @@ internal sealed partial class RecorderOverlay : UserControl
         }
 
         RefreshScenarioSelection();
+        RefreshMethodPicker();
 
         if (_dragStepId is not null
             && (!CanDragJournalStep || !CurrentJournalOrder().SequenceEqual(_dragStartOrder)))
@@ -1997,7 +1999,8 @@ internal sealed partial class RecorderOverlay : UserControl
 
         actions.Children.Add(CreateActionButton("Remove", entry.StepId, OnRemoveStepClick, isEnabled: !(_sessionDetails?.IsBusy ?? false)));
         actions.Children.Add(CreateActionButton(entry.IsIgnored ? "Restore" : "Ignore", entry.StepId, OnIgnoreStepClick, isEnabled: !(_sessionDetails?.IsBusy ?? false)));
-        actions.Children.Add(CreateActionButton("Retry", entry.StepId, OnRetryStepClick, isEnabled: !(_sessionDetails?.IsBusy ?? false)));
+        if (_session is not RecorderSession methodSession || !methodSession.IsMethodCall(entry.StepId))
+            actions.Children.Add(CreateActionButton("Retry", entry.StepId, OnRetryStepClick, isEnabled: !(_sessionDetails?.IsBusy ?? false)));
         actions.Children.Add(CreateActionButton("Copy", entry.StepId, OnCopyStepPreviewClick));
 
         container.Children.Add(header);
@@ -2024,6 +2027,13 @@ internal sealed partial class RecorderOverlay : UserControl
 
     private void OnEditStepClick(object? sender, RoutedEventArgs e)
     {
+        if (sender is Button { Tag: Guid methodStepId } methodEdit
+            && _session is RecorderSession recorder && recorder.IsMethodCall(methodStepId))
+        {
+            _ = OpenMethodPickerAsync(methodEdit, methodStepId);
+            return;
+        }
+
         if (sender is not Button { Tag: Guid stepId } || _stepEditingDetails is null)
         {
             return;

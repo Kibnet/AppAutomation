@@ -21,6 +21,7 @@ internal sealed class RecorderCommandRuntimeValidator
     public RecordedStep Validate(RecordedStep step)
     {
         ArgumentNullException.ThrowIfNull(step);
+        if (step.ActionKind == RecordedActionKind.CallMethod) return ValidateMethodShape(step);
 
         var targets = GetSelectedTargets();
         if (!_options.ValidateRuntimeTargets
@@ -69,6 +70,7 @@ internal sealed class RecorderCommandRuntimeValidator
     public RecordedStep ValidatePayload(RecordedStep step)
     {
         ArgumentNullException.ThrowIfNull(step);
+        if (step.ActionKind == RecordedActionKind.CallMethod) return ValidateMethodShape(step);
 
         var findings = ValidateAction(step, RecorderRuntimeValidationTarget.Headless)
             .Where(static finding => finding.BlocksTarget)
@@ -91,6 +93,11 @@ internal sealed class RecorderCommandRuntimeValidator
             RuntimeValidationFindings = findings
         };
     }
+
+    // The catalog binds calls against the test project, not against a UI provider.
+    private static RecordedStep ValidateMethodShape(RecordedStep step) =>
+        step.TargetControl is null && step.MethodCall is { IsWellFormed: true }
+            ? step : RecordedMethodReference.WithValidation(step, "A method call requires a method reference and no UI control.");
 
     private IReadOnlyList<RecorderRuntimeValidationTarget> GetSelectedTargets()
     {

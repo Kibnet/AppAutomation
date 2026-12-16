@@ -324,10 +324,15 @@
                         BorderThickness="1">
                     <Grid RowDefinitions="Auto,Auto,*"
                           RowSpacing="6">
-                        <TextBlock Grid.Row="0"
-                                   Text="Recorded Steps"
-                                   FontWeight="SemiBold"
-                                   Foreground="{DynamicResource RecorderText}" />
+                        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBlock Text="Recorded Steps"
+                                       VerticalAlignment="Center"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource RecorderText}" />
+                            <Button x:Name="CallMethodButton" Grid.Column="1"
+                                    Content="Вызвать метод…" Padding="8,3" IsVisible="False"
+                                    automation:AutomationProperties.AutomationId="RecorderCallMethod" />
+                        </Grid>
                         <TextBlock x:Name="JournalEmptyText"
                                    Grid.Row="1"
                                    Foreground="{DynamicResource RecorderMuted}"

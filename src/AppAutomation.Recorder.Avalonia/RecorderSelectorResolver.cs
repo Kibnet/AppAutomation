@@ -233,8 +233,7 @@ internal sealed class RecorderSelectorResolver
 
     internal RecordedStep ConfirmRestoredValueName(RecordedStep step)
     {
-        var control = step.Control;
-        if (!RecorderValueCaptureAddress.RequiresReplayAddress(step)
+        if (step.TargetControl is not { } control || !RecorderValueCaptureAddress.RequiresReplayAddress(step)
             || control.LocatorKind != UiLocatorKind.Name || control.IsStableNameLocator)
             return step;
 

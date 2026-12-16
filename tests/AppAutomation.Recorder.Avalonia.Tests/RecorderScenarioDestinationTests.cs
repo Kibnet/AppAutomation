@@ -24,7 +24,7 @@ using TUnit.Core;
 namespace AppAutomation.Recorder.Avalonia.Tests;
 
 [NotInParallel]
-public sealed class RecorderScenarioDestinationTests
+public sealed partial class RecorderScenarioDestinationTests
 {
     [Test]
     public async Task Save_LeavesDispatcherResponsiveWhileProjectScanIsBlocked()

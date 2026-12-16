@@ -95,8 +95,10 @@ internal static class RecorderAutosaveStateSerializer
             var path = $"Steps[{index}]";
             var step = state.Steps[index];
             if (step is null) return path;
-            var invalid = FindInvalidControl(step.Control, path + ".Control")
-                ?? FindInvalidRowConditions(step.GridRowConditions, path + ".GridRowConditions");
+            var invalid = step.ActionKind == RecordedActionKind.CallMethod
+                ? step.MethodCall is { IsWellFormed: true } && step.TargetControl is null ? null : path + ".MethodCall"
+                : FindInvalidControl(step.TargetControl, path + ".Control");
+            invalid ??= FindInvalidRowConditions(step.GridRowConditions, path + ".GridRowConditions");
             if (invalid is not null) return invalid;
 
             if (step.StringValues is { } values)

@@ -422,6 +422,29 @@ public sealed class DotnetDebugRecorderDesktopSmokeTests
             () => recordButton is { Name: "Stop", IsEnabled: true },
             previews => previews.Any(preview => preview.Text.Contains(numberEntry, StringComparison.Ordinal)),
             "Recorder did not capture the number entry or make Stop available after autosave.");
+
+        const string methodCall = "this.SelectMathTab();";
+        global::AppAutomation.FlaUI.Input.DesktopPointer.Click(FindElement(overlayWindow, session, "RecorderCallMethod"));
+        AutomationElement? FindMethodControl(string automationId)
+        {
+            var condition = session.ConditionFactory.ByAutomationId(automationId);
+            return overlayWindow.FindFirstDescendant(condition) ?? automation.GetDesktop().FindAllChildren()
+                .Where(element => element.Properties.ProcessId.ValueOrDefault == overlayWindow.Properties.ProcessId.Value)
+                .Select(element => element.FindFirstDescendant(condition)).FirstOrDefault(static element => element is not null);
+        }
+        var method = UiWait.Until(() => FindMethodControl("RecorderMethod_SelectMathTab"),
+            static item => item is { IsOffscreen: false }, saveWait,
+            "The method declared in the selected authoring class did not appear in Recorder.")!;
+        if (FindMethodControl("RecorderMethodPicker") is { } methodPicker)
+            TryCaptureDesktopElement(methodPicker, "recorder-method-picker.png");
+        global::AppAutomation.FlaUI.Input.DesktopPointer.Click(method);
+        WaitForRecorderPreviews(
+            overlayWindow,
+            () => recordButton is { Name: "Stop", IsEnabled: true },
+            previews => previews.Any(preview => preview.Text.Contains(methodCall, StringComparison.Ordinal)),
+            "Selecting a method did not append one step while recording.");
+        TryCaptureDesktopElement(overlayWindow, "recorder-method-step.png");
+
         recordButton.Invoke();
         UiWait.Until(
             () => recordButton.Name == "Record" && saveButton.IsEnabled,
@@ -446,6 +469,10 @@ public sealed class DotnetDebugRecorderDesktopSmokeTests
             await Assert.That(Regex.IsMatch(scenarioSource,
                 @"\bMainWindowScenariosBase_\d{8}_\d{6}\(")).IsTrue();
             await Assert.That(scenarioSource).Contains(numberEntry);
+            await Assert.That(scenarioSource).Contains(methodCall);
+            await Assert.That(scenarioSource.IndexOf(methodCall, StringComparison.Ordinal))
+                .IsGreaterThan(scenarioSource.IndexOf(numberEntry, StringComparison.Ordinal));
+            await Assert.That(Regex.Matches(scenarioSource, Regex.Escape(methodCall)).Count).IsEqualTo(1);
         }
     }
 

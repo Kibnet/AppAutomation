@@ -65,6 +65,7 @@ internal sealed partial class RecorderOverlay
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         EndStepDrag();
+        if (_methodPicker is { } picker) CloseMethodPicker(picker, restoreFocus: false);
         if (_stepDragWindow is { } window)
         {
             window.RemoveHandler(KeyDownEvent, OnStepJournalKeyDown);

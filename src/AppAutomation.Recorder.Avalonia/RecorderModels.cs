@@ -1,5 +1,6 @@
 using AppAutomation.Abstractions;
 using Avalonia.Controls;
+using System.Text.Json.Serialization;
 
 namespace AppAutomation.Recorder.Avalonia;
 
@@ -76,7 +77,8 @@ public enum RecordedActionKind
     SelectGridRow = 68,
     InvokeDialogButton = 69,
     SelectGridRows = 70,
-    DoubleClickNamedItem = 71
+    DoubleClickNamedItem = 71,
+    CallMethod = 72
 }
 
 public enum RecorderAssertionMode
@@ -532,7 +534,7 @@ internal sealed record RecorderDateInput(
 
 internal sealed record RecordedStep(
     RecordedActionKind ActionKind,
-    RecordedControlDescriptor Control,
+    [property: JsonPropertyName("Control")] RecordedControlDescriptor? TargetControl,
     string? StringValue = null,
     bool? BoolValue = null,
     double? DoubleValue = null,
@@ -579,6 +581,15 @@ internal sealed record RecordedStep(
     Guid? InputCopiedValueId = null,
     bool PreserveVariableName = false)
 {
+    internal RecordedControlDescriptor Control
+    {
+        get => TargetControl ?? throw new InvalidOperationException($"Action '{ActionKind}' has no UI target.");
+        init => TargetControl = value;
+    }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RecordedMethodReference? MethodCall { get; init; }
+
     public IReadOnlyList<RecordedGridRowCondition>? GridRowConditions { get; init; }
 
     public GridSortDirection? SortDirection { get; init; }
@@ -799,7 +810,10 @@ internal sealed record AuthoringTargetConfiguration(
     int? ScenarioGenericArity,
     string? ScenarioTypeParameterSignature,
     string ScenarioName,
-    string AppName);
+    string AppName)
+{
+    internal string ScenarioFilePath => Path.Combine(OutputDirectory, $"{ScenarioClassName}.RecorderScenarios.g.cs");
+}
 
 internal sealed record RecorderScenarioSaveContext(
     RecordedScenarioDestination Destination,

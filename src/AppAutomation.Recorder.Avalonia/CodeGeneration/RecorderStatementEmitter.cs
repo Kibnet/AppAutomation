@@ -48,7 +48,8 @@ internal static class RecorderStatementEmitter
         bool containsRelativeDates,
         bool isAutosave,
         string? autosaveDestinationId,
-        string? autosaveStateMarker)
+        string? autosaveStateMarker,
+        bool qualifyTaskReturn = false)
     {
         var builder = new StringBuilder();
         builder.AppendLine(RecorderGeneratedMarker);
@@ -63,7 +64,7 @@ internal static class RecorderStatementEmitter
             builder.AppendLine("using System;");
         }
 
-        if (requiresAsync)
+        if (requiresAsync && !qualifyTaskReturn)
         {
             builder.AppendLine("using System.Threading.Tasks;");
         }
@@ -96,7 +97,7 @@ internal static class RecorderStatementEmitter
         builder.Append("    public ");
         if (requiresAsync)
         {
-            builder.Append("async Task ");
+            builder.Append(qualifyTaskReturn ? "async global::System.Threading.Tasks.Task " : "async Task ");
         }
         else
         {
@@ -160,6 +161,10 @@ internal static class RecorderStatementEmitter
         RecorderGridTargetVariables? gridTargets = null,
         IReadOnlyDictionary<Guid, RecordedNumberOptions>? generatedNumbers = null)
     {
+        if (step.ActionKind == RecordedActionKind.CallMethod)
+            return step is { MethodCall: { IsWellFormed: true } method, CanPersist: true } ? method.Statement
+                : $"// {SanitizeCommentText(step.ValidationMessage ?? "Choose a method for this step.")}";
+
         spinnerKeyVariables ??= CreateSpinnerKeyVariables(
             checkpointVariables,
             generatedValueVariables,

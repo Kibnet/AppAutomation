@@ -15,6 +15,8 @@ internal sealed class RecorderPointerGestureTracker
     private Control? _recentKeyboardControl;
     private DateTimeOffset _recentKeyboardAt;
 
+    internal bool IsActive => _activeSequence.HasValue;
+
     public void Begin()
     {
         _sequence = _sequence == int.MaxValue ? 1 : _sequence + 1;
