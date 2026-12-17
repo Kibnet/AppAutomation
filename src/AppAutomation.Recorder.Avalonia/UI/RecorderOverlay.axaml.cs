@@ -66,6 +66,7 @@ internal sealed partial class RecorderOverlay : UserControl
         InitializeControls();
         InitializeMediaControls();
         InitializeStepDragDrop();
+        InitializeMethodPicker();
     }
 
     public event EventHandler? ExportRequested;
@@ -1736,6 +1737,7 @@ internal sealed partial class RecorderOverlay : UserControl
         }
 
         RefreshScenarioSelection();
+        RefreshMethodPicker();
 
         if (_dragStepId is not null
             && (!CanDragJournalStep || !CurrentJournalOrder().SequenceEqual(_dragStartOrder)))
@@ -1875,9 +1877,10 @@ internal sealed partial class RecorderOverlay : UserControl
             return;
         }
 
+        var methodWarnings = ReadMethodStepWarnings();
         for (var index = 0; index < entries.Length; index++)
         {
-            _stepJournalPanel.Children.Add(CreateStepJournalItem(entries[index], index + 1));
+            _stepJournalPanel.Children.Add(CreateStepJournalItem(entries[index], index + 1, methodWarnings.GetValueOrDefault(index + 1)));
         }
 
         _renderedJournalEntryCount = entries.Length;
@@ -1887,7 +1890,7 @@ internal sealed partial class RecorderOverlay : UserControl
         }
     }
 
-    private Control CreateStepJournalItem(RecorderStepJournalEntry entry, int displayNumber)
+    private Control CreateStepJournalItem(RecorderStepJournalEntry entry, int displayNumber, IReadOnlyList<string>? methodWarnings)
     {
         var border = new Border
         {
@@ -1997,11 +2000,23 @@ internal sealed partial class RecorderOverlay : UserControl
 
         actions.Children.Add(CreateActionButton("Remove", entry.StepId, OnRemoveStepClick, isEnabled: !(_sessionDetails?.IsBusy ?? false)));
         actions.Children.Add(CreateActionButton(entry.IsIgnored ? "Restore" : "Ignore", entry.StepId, OnIgnoreStepClick, isEnabled: !(_sessionDetails?.IsBusy ?? false)));
-        actions.Children.Add(CreateActionButton("Retry", entry.StepId, OnRetryStepClick, isEnabled: !(_sessionDetails?.IsBusy ?? false)));
+        if (_session is not RecorderSession methodSession || !methodSession.IsMethodCall(entry.StepId))
+            actions.Children.Add(CreateActionButton("Retry", entry.StepId, OnRetryStepClick, isEnabled: !(_sessionDetails?.IsBusy ?? false)));
         actions.Children.Add(CreateActionButton("Copy", entry.StepId, OnCopyStepPreviewClick));
 
         container.Children.Add(header);
         container.Children.Add(preview);
+        if (methodWarnings is not null)
+        {
+            var warning = new TextBlock
+            {
+                Text = string.Join(Environment.NewLine, methodWarnings),
+                Foreground = GetBrush("RecorderWarning"),
+                TextWrapping = TextWrapping.Wrap
+            };
+            AutomationProperties.SetAutomationId(warning, $"RecorderStepMethodWarning_{entry.StepId:N}");
+            container.Children.Add(warning);
+        }
         container.Children.Add(actions);
         if (_activeStepEditDraft?.StepId == entry.StepId)
         {

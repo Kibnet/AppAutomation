@@ -13,6 +13,8 @@ public abstract partial class MainWindowScenariosBase<TSession> : UiTestBase<TSe
 {
     private const string SystemClipboardE2eEnvironmentVariable = "APPAUTOMATION_SYSTEM_CLIPBOARD_E2E";
 
+    private void SelectMathTab() => Page.SelectTabItem(static page => page.MathTabItem);
+
     [Test]
     [NotInParallel(DesktopUiConstraint)]
     public async Task ReadOnlyState_TracksTransitionsWhileEnabled()
@@ -70,7 +72,7 @@ public abstract partial class MainWindowScenariosBase<TSession> : UiTestBase<TSe
     [NotInParallel(DesktopUiConstraint)]
     public async Task DisplayedNumericText_ReadsCurrentValueAfterUserChangesIt()
     {
-        Page.SelectTabItem(static page => page.MathTabItem);
+        SelectMathTab();
         Page.EnterText(static page => page.NumbersInput, "1 200 руб.");
         await Assert.That(NumericDisplayValueReader.Read(Page.NumbersInput)).IsEqualTo(1200d);
 
@@ -86,7 +88,7 @@ public abstract partial class MainWindowScenariosBase<TSession> : UiTestBase<TSe
         Page.SetSpinnerValue(static page => page.MixCountSpinner, 2);
         var quantity = Page.MixCountSpinner.Value;
 
-        Page.SelectTabItem(static page => page.MathTabItem);
+        SelectMathTab();
         Page.EnterText(static page => page.NumbersInput, "182,50 руб.");
         var priceText = Page.NumbersInput.Text;
         var price = NumericText.ParseDecimal(priceText);
@@ -106,7 +108,7 @@ public abstract partial class MainWindowScenariosBase<TSession> : UiTestBase<TSe
         Page.SetSpinnerValue(static page => page.MixCountSpinner, 3);
         var quantity2 = Page.MixCountSpinner.Value;
 
-        Page.SelectTabItem(static page => page.MathTabItem);
+        SelectMathTab();
         Page.EnterText(static page => page.NumbersInput, "182,50 руб.");
         var price1 = NumericText.ParseDecimal(Page.NumbersInput.Text);
         Page.EnterText(static page => page.NumbersInput, "45,25 руб.");

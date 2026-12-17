@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using AppAutomation.Recorder.Avalonia.SourceScanning;
 
 namespace AppAutomation.Recorder.Avalonia.CodeGeneration;
 
@@ -95,8 +96,10 @@ internal static class RecorderAutosaveStateSerializer
             var path = $"Steps[{index}]";
             var step = state.Steps[index];
             if (step is null) return path;
-            var invalid = FindInvalidControl(step.Control, path + ".Control")
-                ?? FindInvalidRowConditions(step.GridRowConditions, path + ".GridRowConditions");
+            var invalid = step.ActionKind == RecordedActionKind.CallMethod
+                ? step.MethodCall is { IsWellFormed: true } && step.TargetControl is null ? null : path + ".MethodCall"
+                : FindInvalidControl(step.TargetControl, path + ".Control");
+            invalid ??= FindInvalidRowConditions(step.GridRowConditions, path + ".GridRowConditions");
             if (invalid is not null) return invalid;
 
             if (step.StringValues is { } values)
@@ -201,6 +204,8 @@ internal sealed record RecorderAutosaveRestoreResult(
     string? DraftIdentity,
     IReadOnlyList<RecordedStep> Steps)
 {
+    internal IReadOnlyList<RecorderMethodChoice> MethodChoices { get; init; } = [];
+
     public static RecorderAutosaveRestoreResult NotFound(string message) =>
         new(false, false, message, null, Array.Empty<RecordedStep>());
 

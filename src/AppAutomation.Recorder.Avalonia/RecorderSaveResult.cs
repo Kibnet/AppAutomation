@@ -9,6 +9,8 @@ public sealed record RecorderSaveResult(
     int PersistedStepCount,
     int SkippedStepCount)
 {
+    internal IReadOnlyDictionary<Guid, string>? MethodCallErrors { get; init; }
+
     public static RecorderSaveResult Failed(string message, params string[] diagnostics)
     {
         return new RecorderSaveResult(false, message, null, null, diagnostics, 0, 0);

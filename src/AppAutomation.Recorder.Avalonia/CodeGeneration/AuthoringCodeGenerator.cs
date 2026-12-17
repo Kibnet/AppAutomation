@@ -77,7 +77,19 @@ internal sealed class AuthoringCodeGenerator
         return PersistAsync(window, options, steps, outputDirectoryOverride, AuthoringSaveKind.Autosave, saveContext, cancellationToken);
     }
 
-    internal Task<RecorderAutosaveRestoreResult> RestoreAutosaveAsync(
+    internal Task<AuthoringMethodCatalog> ReadMethodsAsync(
+        Window window, AppAutomationRecorderOptions options, RecorderScenarioSaveContext? saveContext,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(options.AuthoringProjectDirectory))
+            return Task.FromResult(new AuthoringMethodCatalog(string.Empty, [], "Authoring project directory is not configured."));
+
+        var target = ResolveTargetConfiguration(window, options, Path.GetFullPath(options.AuthoringProjectDirectory),
+            outputDirectoryOverride: null, saveContext);
+        return Task.Run(() => _scanner.ScanMethods(target, cancellationToken, includeDirectCalls: true), cancellationToken);
+    }
+
+    internal async Task<RecorderAutosaveRestoreResult> RestoreAutosaveAsync(
         Window window,
         AppAutomationRecorderOptions options,
         string? outputDirectoryOverride,
@@ -90,15 +102,13 @@ internal sealed class AuthoringCodeGenerator
 
         if (string.IsNullOrWhiteSpace(options.AuthoringProjectDirectory))
         {
-            return Task.FromResult(RecorderAutosaveRestoreResult.Failed(
-                "Authoring project directory is not configured."));
+            return RecorderAutosaveRestoreResult.Failed("Authoring project directory is not configured.");
         }
 
         var projectDirectory = Path.GetFullPath(options.AuthoringProjectDirectory);
         if (!Directory.Exists(projectDirectory))
         {
-            return Task.FromResult(RecorderAutosaveRestoreResult.Failed(
-                $"Authoring project directory '{projectDirectory}' does not exist."));
+            return RecorderAutosaveRestoreResult.Failed($"Authoring project directory '{projectDirectory}' does not exist.");
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -129,10 +139,10 @@ internal sealed class AuthoringCodeGenerator
 
         if (candidates.Count == 0)
         {
-            return Task.FromResult(recoveryError is null
+            return recoveryError is null
                 ? RecorderAutosaveRestoreResult.NotFound(
                     $"No autosave recovery was found for scenario '{target.ScenarioName}'.")
-                : RecorderAutosaveRestoreResult.Failed(recoveryError));
+                : RecorderAutosaveRestoreResult.Failed(recoveryError);
         }
 
         var recovery = candidates
@@ -143,8 +153,18 @@ internal sealed class AuthoringCodeGenerator
         var graphValidation = RecorderScenarioGraphValidator.ValidateForRecovery(recovery.State.Steps);
         if (!graphValidation.Success)
         {
-            return Task.FromResult(RecorderAutosaveRestoreResult.Failed(
-                $"Recorder autosave recovery graph is invalid: {graphValidation.Error}"));
+            return RecorderAutosaveRestoreResult.Failed($"Recorder autosave recovery graph is invalid: {graphValidation.Error}");
+        }
+
+        var restoredSteps = recovery.State.Steps;
+        IReadOnlyList<RecorderMethodChoice> restoredMethodChoices = [];
+        if (restoredSteps.Any(static step => step.ActionKind == RecordedActionKind.CallMethod))
+        {
+            (restoredSteps, restoredMethodChoices) = await Task.Run(() =>
+            {
+                var catalog = _scanner.ScanMethods(target, cancellationToken, includeDirectCalls: true);
+                return (ValidateMethodCalls(catalog, recovery.State.Steps).Steps, catalog.Choices);
+            }, cancellationToken);
         }
 
         var scenarioPrefix = $"{target.ScenarioClassName}.";
@@ -160,10 +180,10 @@ internal sealed class AuthoringCodeGenerator
         _autosaveTargets[CreateAutosaveTargetKey(target, recovery.State.DraftIdentity)] =
             new AutosaveTargetRegistration(CreateAutosaveDestinationKey(target), restoredTarget);
 
-        return Task.FromResult(RecorderAutosaveRestoreResult.Restored(
+        return RecorderAutosaveRestoreResult.Restored(
             $"Restored {recovery.State.Steps.Count} recorded step(s) for scenario '{target.ScenarioName}'.",
             recovery.State.DraftIdentity,
-            recovery.State.Steps));
+            restoredSteps) with { MethodChoices = restoredMethodChoices };
     }
 
     internal async Task<RecorderSaveResult> PersistAsync(
@@ -231,27 +251,41 @@ internal sealed class AuthoringCodeGenerator
         CancellationToken cancellationToken)
     {
         var target = request.Target;
-        var steps = request.Steps;
         var saveKind = request.Kind;
         if (!Directory.Exists(target.ProjectDirectory))
             return RecorderSaveResult.Failed($"Authoring project directory '{target.ProjectDirectory}' does not exist.");
         cancellationToken.ThrowIfCancellationRequested();
         var snapshot = _scan(target, cancellationToken);
-        var validationError = ValidateSnapshot(target, snapshot);
-        if (validationError is not null)
+        var hasMethodSteps = request.Steps.Any(static step => step.ActionKind == RecordedActionKind.CallMethod);
+        var (steps, methodErrors, scenarioFileError) = hasMethodSteps
+            ? ValidateMethodCalls(_scanner.ScanMethods(target, cancellationToken), request.Steps)
+            : (request.Steps, null, null);
+        var activeSteps = steps.Where(static step => !step.IsIgnored).ToArray();
+        if (activeSteps.FirstOrDefault(static step => step.ActionKind == RecordedActionKind.CallMethod && !step.CanPersist) is { } invalidMethod)
+            return await RejectAsync(invalidMethod.ValidationMessage ?? "A recorded method is unavailable.");
+        if (saveKind == AuthoringSaveKind.Snapshot
+            && activeSteps.Any(static step => step.ActionKind == RecordedActionKind.CallMethod))
         {
-            return RecorderSaveResult.Failed(validationError);
+            if (!IsInAuthoringProject(target))
+                return await RejectAsync(
+                    "A scenario with method calls must be saved or exported inside its authoring project so it stays in the selected partial test class.");
+            if (scenarioFileError is not null) return await RejectAsync(scenarioFileError);
         }
 
-        var activeSteps = steps.Where(static step => !step.IsIgnored).ToArray();
+        var methodOnly = hasMethodSteps && activeSteps.All(static step => step.ActionKind == RecordedActionKind.CallMethod);
+        var validationError = ValidateSnapshot(target, snapshot, requirePage: !methodOnly);
+        if (validationError is not null)
+        {
+            return await RejectAsync(validationError);
+        }
+
         if (activeSteps.FirstOrDefault(static step => step.IsUnconfirmedGridSort) is { } unconfirmedSort)
-            return RecorderSaveResult.Failed(unconfirmedSort.ValidationMessage
+            return await RejectAsync(unconfirmedSort.ValidationMessage
                 ?? "A grid sort has not been confirmed. Wait for its page, remove the step or record it again.");
         var activeGraphValidation = RecorderScenarioGraphValidator.Validate(activeSteps);
         if (!activeGraphValidation.Success)
         {
-            return RecorderSaveResult.Failed(
-                $"Recorder scenario graph is invalid: {activeGraphValidation.Error}");
+            return await RejectAsync($"Recorder scenario graph is invalid: {activeGraphValidation.Error}");
         }
 
         var skippedSteps = activeSteps.Where(static step => !step.CanPersist).ToArray();
@@ -266,9 +300,7 @@ internal sealed class AuthoringCodeGenerator
 
         if (persistableSteps.Length == 0)
         {
-            return RecorderSaveResult.Failed(
-                "Recorder has no valid steps to save.",
-                diagnostics.ToArray());
+            return await RejectAsync("Recorder has no valid steps to save.");
         }
 
         var invalidSemanticStep = skippedSteps.FirstOrDefault(static step =>
@@ -280,10 +312,9 @@ internal sealed class AuthoringCodeGenerator
             || step.InputCopiedValueId is not null);
         if (invalidSemanticStep is not null)
         {
-            return RecorderSaveResult.Failed(
+            return await RejectAsync(
                 invalidSemanticStep.ValidationMessage
-                ?? $"Recorder semantic step '{invalidSemanticStep.ActionKind}' is invalid and must be fixed or removed before save.",
-                diagnostics.ToArray());
+                ?? $"Recorder semantic step '{invalidSemanticStep.ActionKind}' is invalid and must be fixed or removed before save.");
         }
 
         var graphValidation = skippedSteps.Length == 0
@@ -291,9 +322,7 @@ internal sealed class AuthoringCodeGenerator
             : RecorderScenarioGraphValidator.Validate(persistableSteps);
         if (!graphValidation.Success)
         {
-            return RecorderSaveResult.Failed(
-                $"Recorder scenario graph is invalid: {graphValidation.Error}",
-                diagnostics.ToArray());
+            return await RejectAsync($"Recorder scenario graph is invalid: {graphValidation.Error}");
         }
 
         var controlUsageGroups = persistableSteps
@@ -308,7 +337,6 @@ internal sealed class AuthoringCodeGenerator
         var generatedControlsByKey = new Dictionary<string, ExistingControlInfo>(StringComparer.Ordinal);
         var generatedControls = new List<ExistingControlInfo>();
         var resolvedControlsByKey = new Dictionary<string, ExistingControlInfo>(StringComparer.Ordinal);
-        var renderedStatements = new List<string>(persistableSteps.Length);
 
         foreach (var usageGroup in controlUsageGroups)
         {
@@ -321,9 +349,8 @@ internal sealed class AuthoringCodeGenerator
             if (requiredTypes.Length > 1)
             {
                 var conflictingControl = usageGroup.First().Control;
-                return RecorderSaveResult.Failed(
-                    $"Recorded actions for locator '{conflictingControl.LocatorKind}:{conflictingControl.LocatorValue}' require incompatible control types: {string.Join(", ", requiredTypes.Select(static type => $"UiControlType.{type}"))}. Recorder will not generate duplicate control properties.",
-                    diagnostics.ToArray());
+                return await RejectAsync(
+                    $"Recorded actions for locator '{conflictingControl.LocatorKind}:{conflictingControl.LocatorValue}' require incompatible control types: {string.Join(", ", requiredTypes.Select(static type => $"UiControlType.{type}"))}. Recorder will not generate duplicate control properties.");
             }
 
             var usage = typedUsages.Length > 0 ? typedUsages[0] : usageGroup.First();
@@ -345,17 +372,13 @@ internal sealed class AuthoringCodeGenerator
             }
             else if (hasExistingControl)
             {
-                return RecorderSaveResult.Failed(
-                    CreateIncompatibleControlMessage(control, usage.Requirement, existingControl!),
-                    diagnostics.ToArray());
+                return await RejectAsync(CreateIncompatibleControlMessage(control, usage.Requirement, existingControl!));
             }
             else if (generatedControlsByKey.TryGetValue(key, out var generatedControl))
             {
                 if (typedUsages.Length > 0 && generatedControl.ControlType != control.ControlType)
                 {
-                    return RecorderSaveResult.Failed(
-                        CreateIncompatibleControlMessage(control, usage.Requirement, generatedControl),
-                        diagnostics.ToArray());
+                    return await RejectAsync(CreateIncompatibleControlMessage(control, usage.Requirement, generatedControl));
                 }
 
                 controlInfo = generatedControl;
@@ -393,43 +416,13 @@ internal sealed class AuthoringCodeGenerator
             static pair => pair.Key,
             static pair => pair.Value.PropertyName,
             StringComparer.Ordinal);
-        var gridRowAnchorNames = RecorderStatementEmitter.CreateGridRowAnchorNames(persistableSteps, graphValidation);
-        var gridTargets = RecorderGridTargetVariables.Create(persistableSteps, graphValidation, gridRowAnchorNames);
-        var spinnerKeyVariables = RecorderStatementEmitter.CreateSpinnerKeyVariables(graphValidation, gridRowAnchorNames);
-        var numericTypes = RecorderStatementEmitter.CreateNumericTypes(persistableSteps);
-        foreach (var step in persistableSteps)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var key = AuthoringProjectScanner.CreateControlKey(
-                step.Control.LocatorKind,
-                step.Control.LocatorValue);
-            var controlInfo = resolvedControlsByKey[key];
-
-            renderedStatements.Add(RecorderStatementEmitter.GenerateStepStatement(
-                step,
-                controlInfo!.PropertyName,
-                graphValidation.CheckpointVariables,
-                graphValidation.GeneratedValueVariables,
-                graphValidation.CopiedValueVariables,
-                graphValidation.GeneratedValueSeriesVariable,
-                gridRowAnchorNames,
-                propertyNamesByControlKey,
-                spinnerKeyVariables,
-                numericTypes,
-                gridTargets,
-                graphValidation.GeneratedNumbers));
-        }
-
-        if (graphValidation.GeneratedValueSeriesVariable is { } generatedValueSeriesVariable)
-        {
-            renderedStatements.Insert(
-                0,
-                $"var {generatedValueSeriesVariable} = RecordedValueGenerator.Start();");
-        }
+        var renderedStatements = RenderScenarioStatements(persistableSteps, graphValidation, out _,
+            propertyNamesByControlKey, cancellationToken);
 
         var containsAssertions = persistableSteps.Any(
             static step => step.ActionKind == RecordedActionKind.AssertValue);
-        var requiresAsync = containsAssertions || persistableSteps.Any(
+        var awaitsMethod = persistableSteps.Any(static step => step.MethodCall is { ReturnsTask: true });
+        var requiresAsync = containsAssertions || awaitsMethod || persistableSteps.Any(
             static step => step.ActionKind == RecordedActionKind.CaptureCopiedValue);
         var containsRelativeDates = persistableSteps.Any(RecorderStatementEmitter.HasRelativeDateExpression);
 
@@ -442,7 +435,7 @@ internal sealed class AuthoringCodeGenerator
                 fileSafeScenarioName,
                 request.DraftIdentity,
                 reservePageFile: request.DraftIdentity is not null && generatedControls.Count > 0)
-            : CreateSnapshotTarget(target, snapshot);
+            : CreateSnapshotTarget(target, snapshot, persistableSteps.Select(static step => step.MethodCall?.Name).OfType<string>());
         IReadOnlyList<ExistingControlInfo> controlsToWrite;
         if (generatedControls.Count == 0)
         {
@@ -471,7 +464,8 @@ internal sealed class AuthoringCodeGenerator
                     request.DraftIdentity ?? string.Empty,
                     saveTarget.MethodName,
                     DateTimeOffset.UtcNow,
-                    persistableSteps))
+                    hasMethodSteps ? steps.Where(static step => step.CanPersist && !step.IsIgnored
+                        || step.ActionKind == RecordedActionKind.CallMethod).ToArray() : persistableSteps))
             : null;
 
         var pageSource = pageFilePath is null
@@ -490,7 +484,8 @@ internal sealed class AuthoringCodeGenerator
                 containsRelativeDates,
                 isAutosave: saveKind == AuthoringSaveKind.Autosave,
                 autosaveDestinationId: autosaveDestinationId,
-                autosaveStateMarker: autosaveStateMarker);
+                autosaveStateMarker: autosaveStateMarker,
+                qualifyTaskReturn: awaitsMethod);
         }
         else if (!TryMergeScenarioPartial(
                      scenarioFilePath,
@@ -500,6 +495,7 @@ internal sealed class AuthoringCodeGenerator
                      renderedStatements,
                      containsAssertions,
                      requiresAsync,
+                     awaitsMethod,
                      containsRelativeDates,
                      cancellationToken,
                      out var mergedScenarioSource,
@@ -539,7 +535,55 @@ internal sealed class AuthoringCodeGenerator
             scenarioFilePath,
             persistedStepCount: persistableSteps.Length,
             skippedStepCount: skippedSteps.Length,
-            diagnostics);
+            diagnostics) with { MethodCallErrors = methodErrors };
+
+        async Task<RecorderSaveResult> RejectAsync(string error)
+        {
+            if (saveKind != AuthoringSaveKind.Autosave || !hasMethodSteps)
+                return RecorderSaveResult.Failed(error, diagnostics.ToArray()) with { MethodCallErrors = methodErrors };
+
+            Directory.CreateDirectory(target.OutputDirectory);
+            var draft = GetOrCreateAutosaveTarget(target, snapshot, RecorderNaming.CreateFileSafeName(target.ScenarioName, "scenario"),
+                request.DraftIdentity, reservePageFile: false);
+            var marker = RecorderAutosaveStateSerializer.CreateMarker(new RecorderAutosaveState(
+                target.ScenarioName, request.DraftIdentity ?? string.Empty, draft.MethodName, DateTimeOffset.UtcNow, steps));
+            var source = string.Join(Environment.NewLine, RecorderStatementEmitter.RecorderGeneratedMarker,
+                RecorderStatementEmitter.AutosaveDestinationMarkerPrefix + CreateAutosaveDestinationId(target), marker, string.Empty);
+            await RecorderGeneratedFileTransaction.WriteAsync([(draft.ScenarioFilePath, source)], diagnostics, cancellationToken);
+            return RecorderSaveResult.Completed($"Recorder draft saved without generated code: {error}",
+                pageFilePath: null, draft.ScenarioFilePath, persistedStepCount: 0, skippedStepCount: 0, diagnostics)
+                with { MethodCallErrors = methodErrors };
+        }
+    }
+
+    private static (IReadOnlyList<RecordedStep> Steps, IReadOnlyDictionary<Guid, string> Errors, string? ScenarioFileError) ValidateMethodCalls(
+        AuthoringMethodCatalog catalog, IReadOnlyList<RecordedStep> steps)
+    {
+        var errors = new Dictionary<Guid, string>();
+        var validated = steps.Select(step =>
+        {
+            if (step.ActionKind != RecordedActionKind.CallMethod) return step;
+            var error = catalog.Validate(step.MethodCall);
+            if (error is not null) errors[step.StepId] = error;
+            return RecordedMethodReference.WithValidation(step, error);
+        }).ToArray();
+        return (validated, errors, catalog.ScenarioFileError);
+    }
+
+    private static bool IsInAuthoringProject(AuthoringTargetConfiguration target)
+    {
+        var relative = Path.GetRelativePath(target.ProjectDirectory, target.OutputDirectory);
+        if (Path.IsPathRooted(relative)
+            || relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                .Any(static part => part is ".." || part.Equals("bin", StringComparison.OrdinalIgnoreCase)
+                    || part.Equals("obj", StringComparison.OrdinalIgnoreCase))) return false;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var projectDirectory = Path.TrimEndingDirectorySeparator(target.ProjectDirectory);
+        for (var directory = new DirectoryInfo(target.OutputDirectory);
+             directory is not null && !string.Equals(Path.TrimEndingDirectorySeparator(directory.FullName), projectDirectory, comparison);
+             directory = directory.Parent)
+            if (directory.Exists && directory.EnumerateFiles("*.csproj").Any()) return false;
+        return true;
     }
 
     private static bool IsTypeAgnosticControlAction(RecordedActionKind actionKind)
@@ -550,6 +594,7 @@ internal sealed class AuthoringCodeGenerator
 
     private static IEnumerable<RecorderControlUsage> GetControlUsages(RecordedStep step)
     {
+        if (step.ActionKind == RecordedActionKind.CallMethod) yield break;
         yield return new RecorderControlUsage(
             step.Control,
             IsTypeAgnosticControlAction(step.ActionKind),
@@ -606,9 +651,7 @@ internal sealed class AuthoringCodeGenerator
 
         var projectDirectory = Path.GetFullPath(options.AuthoringProjectDirectory);
         var target = ResolveTargetConfiguration(window, options, projectDirectory, outputDirectoryOverride, saveContext);
-        var scenarioFilePathDisplay = Path.Combine(
-            target.OutputDirectory,
-            $"{target.ScenarioClassName}.RecorderScenarios.g.cs");
+        var scenarioFilePathDisplay = target.ScenarioFilePath;
         var pageFilePathDisplay = $"{target.PageClassName}.RecorderControls.g.cs (beside Page source)";
 
         return new RecorderOutputDescription(
@@ -632,35 +675,79 @@ internal sealed class AuthoringCodeGenerator
             return $"// AppAutomation recorder graph error: {RecorderStatementEmitter.SanitizeCommentText(graphValidation.Error ?? "Unknown scenario graph error.")}";
         }
 
-        var builder = new StringBuilder();
+        return string.Join(Environment.NewLine, RenderScenarioStatements(steps, graphValidation, out _)).TrimEnd();
+    }
+
+    private static List<string> RenderScenarioStatements(IReadOnlyList<RecordedStep> steps,
+        RecorderScenarioGraphValidationResult graphValidation, out IReadOnlySet<string>? locals,
+        IReadOnlyDictionary<string, string>? controlPropertyNames = null, CancellationToken cancellationToken = default)
+    {
+        var statements = new List<string>(steps.Count + 1);
         var gridRowAnchorNames = RecorderStatementEmitter.CreateGridRowAnchorNames(steps, graphValidation);
         var gridTargets = RecorderGridTargetVariables.Create(steps, graphValidation, gridRowAnchorNames);
         var spinnerKeyVariables = RecorderStatementEmitter.CreateSpinnerKeyVariables(graphValidation, gridRowAnchorNames);
         var numericTypes = RecorderStatementEmitter.CreateNumericTypes(steps);
         if (graphValidation.GeneratedValueSeriesVariable is { } generatedValueSeriesVariable)
         {
-            builder.Append("var ")
-                .Append(generatedValueSeriesVariable)
-                .AppendLine(" = RecordedValueGenerator.Start();");
+            statements.Add($"var {generatedValueSeriesVariable} = RecordedValueGenerator.Start();");
         }
 
+        var firstStepIndex = statements.Count;
         foreach (var step in steps)
         {
-            builder.AppendLine(RecorderStatementEmitter.GenerateStepStatement(
+            cancellationToken.ThrowIfCancellationRequested();
+            var propertyName = step.TargetControl is not { } control ? string.Empty
+                : controlPropertyNames is null ? control.ProposedPropertyName
+                : controlPropertyNames[AuthoringProjectScanner.CreateControlKey(control.LocatorKind, control.LocatorValue)];
+            statements.Add(RecorderStatementEmitter.GenerateStepStatement(
                 step,
-                step.Control.ProposedPropertyName,
+                propertyName,
                 graphValidation.CheckpointVariables,
                 graphValidation.GeneratedValueVariables,
                 graphValidation.CopiedValueVariables,
                 graphValidation.GeneratedValueSeriesVariable,
                 gridRowAnchorNames,
+                controlPropertyNames,
                 spinnerKeyVariables: spinnerKeyVariables,
                 numericTypes: numericTypes,
                 gridTargets: gridTargets,
                 generatedNumbers: graphValidation.GeneratedNumbers));
         }
 
-        return builder.ToString().TrimEnd();
+        locals = steps.Any(IsInstanceMethodCall) ? ReadScenarioLocals(statements, cancellationToken) : null;
+        if (locals is not null)
+            for (var index = 0; index < steps.Count; index++)
+                if (IsInstanceMethodCall(steps[index]))
+                    statements[firstStepIndex + index] = RecorderStatementEmitter.GenerateMethodCallStatement(steps[index], locals);
+        return statements;
+    }
+
+    private static bool IsInstanceMethodCall(RecordedStep step) => step is
+        { ActionKind: RecordedActionKind.CallMethod, CanPersist: true, MethodCall: { StaticReceiver: null } };
+
+    private static IReadOnlySet<string>? ReadScenarioLocals(IReadOnlyList<string> statements, CancellationToken cancellationToken)
+    {
+        // A later declaration shadows an earlier bare call. Inspect the emitted C# so temporary
+        // key/number variables are covered too, without renaming any of them.
+        var source = "class ScenarioScope { async System.Threading.Tasks.Task Scenario() {\n"
+            + string.Join("\n", statements) + "\n} }";
+        var root = CSharpSyntaxTree.ParseText(source, cancellationToken: cancellationToken).GetCompilationUnitRoot(cancellationToken);
+        if (root.ContainsDiagnostics || root.DescendantNodes().OfType<MethodDeclarationSyntax>().FirstOrDefault()?.Body is not { } body)
+            return null;
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in body.DescendantNodes(static node => node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)))
+        {
+            var name = node switch
+            {
+                VariableDeclaratorSyntax variable => variable.Identifier.ValueText,
+                SingleVariableDesignationSyntax variable => variable.Identifier.ValueText,
+                LocalFunctionStatementSyntax function => function.Identifier.ValueText,
+                _ => null
+            };
+            if (name is not null) names.Add(name);
+        }
+        return names;
     }
 
     public string GeneratePreview(RecordedStep step)
@@ -674,22 +761,48 @@ internal sealed class AuthoringCodeGenerator
         IReadOnlyList<RecordedStep> scenarioSteps)
     {
         ArgumentNullException.ThrowIfNull(step);
-        return GeneratePreviewForStep(step, scenarioSteps, RecorderScenarioGraphValidator.Validate(scenarioSteps));
+        var graph = RecorderScenarioGraphValidator.Validate(scenarioSteps);
+        return GeneratePreviewForStep(step, scenarioSteps, graph,
+            IsInstanceMethodCall(step) ? ReadPreviewLocals(scenarioSteps, graph) : null);
     }
 
     internal Func<RecordedStep, string> CreateStepPreviewRenderer(IReadOnlyList<RecordedStep> scenarioSteps)
     {
         var graph = RecorderScenarioGraphValidator.Validate(scenarioSteps);
-        return step => GeneratePreviewForStep(step, scenarioSteps, graph);
+        IReadOnlySet<string>? locals = null;
+        var checkedLocals = false;
+        return step =>
+        {
+            if (!checkedLocals && IsInstanceMethodCall(step))
+            {
+                locals = ReadPreviewLocals(scenarioSteps, graph);
+                checkedLocals = true;
+            }
+            return GeneratePreviewForStep(step, scenarioSteps, graph, locals);
+        };
+    }
+
+    private static IReadOnlySet<string>? ReadPreviewLocals(IReadOnlyList<RecordedStep> steps,
+        RecorderScenarioGraphValidationResult graph)
+    {
+        if (!graph.Success) return null;
+        var active = steps.Where(static step => !step.IsIgnored && step.CanPersist).ToArray();
+        if (active.Length != steps.Count) graph = RecorderScenarioGraphValidator.Validate(active);
+        if (!graph.Success) return null;
+        RenderScenarioStatements(active, graph, out var locals);
+        return locals;
     }
 
     private static string GeneratePreviewForStep(RecordedStep step, IReadOnlyList<RecordedStep> scenarioSteps,
-        RecorderScenarioGraphValidationResult graphValidation)
+        RecorderScenarioGraphValidationResult graphValidation, IReadOnlySet<string>? locals)
     {
         if (graphValidation.StepErrors.TryGetValue(step.StepId, out var error))
         {
             return $"// AppAutomation recorder graph error: {RecorderStatementEmitter.SanitizeCommentText(error)}";
         }
+
+        if (step.ActionKind == RecordedActionKind.CallMethod)
+            return RecorderStatementEmitter.GenerateMethodCallStatement(step, locals);
 
         if (step.ActionKind == RecordedActionKind.CaptureCheckpoint
             && step.CheckpointId is { } checkpointId
@@ -710,7 +823,7 @@ internal sealed class AuthoringCodeGenerator
         RecorderStatementEmitter.PrimeSpinnerKeyVariables(spinnerKeyVariables, scenarioSteps, step.StepId);
         var statement = RecorderStatementEmitter.GenerateStepStatement(
             step,
-            step.Control.ProposedPropertyName,
+            step.TargetControl?.ProposedPropertyName ?? string.Empty,
             graphValidation.CheckpointVariables,
             graphValidation.GeneratedValueVariables,
             graphValidation.CopiedValueVariables,
@@ -725,14 +838,14 @@ internal sealed class AuthoringCodeGenerator
             : statement;
     }
 
-    private static string? ValidateSnapshot(AuthoringTargetConfiguration target, AuthoringProjectSnapshot snapshot)
+    private static string? ValidateSnapshot(AuthoringTargetConfiguration target, AuthoringProjectSnapshot snapshot, bool requirePage)
     {
-        if (snapshot.PageClass is null)
+        if (requirePage && snapshot.PageClass is null)
         {
             return $"Page class '{target.PageNamespace}.{target.PageClassName}' was not found in '{target.ProjectDirectory}'.";
         }
 
-        if (!snapshot.PageClass.IsPartial)
+        if (requirePage && snapshot.PageClass is { IsPartial: false })
         {
             return $"Page class '{target.PageNamespace}.{target.PageClassName}' must be partial for recorder-generated attributes.";
         }
@@ -762,21 +875,20 @@ internal sealed class AuthoringCodeGenerator
 
     private static AuthoringSaveTarget CreateSnapshotTarget(
         AuthoringTargetConfiguration target,
-        AuthoringProjectSnapshot snapshot)
+        AuthoringProjectSnapshot snapshot,
+        IEnumerable<string> calledMethodNames)
     {
         var reservedMethodNames = new HashSet<string>(snapshot.ExistingScenarioMethodNames, StringComparer.Ordinal);
+        reservedMethodNames.UnionWith(calledMethodNames);
         var timestamp = DateTimeOffset.Now;
         var methodName = RecorderNaming.EnsureUniqueName(
             RecorderNaming.CreateRecordedMethodBaseName(target.ScenarioName, timestamp),
             reservedMethodNames);
-        var pageDirectory = Path.GetDirectoryName(snapshot.PageClass!.SourceFilePath)
-            ?? throw new InvalidOperationException(
-                $"Page source path '{snapshot.PageClass.SourceFilePath}' has no parent directory.");
+        var pageDirectory = snapshot.PageClass is null ? target.OutputDirectory
+            : Path.GetDirectoryName(snapshot.PageClass.SourceFilePath)
+                ?? throw new InvalidOperationException($"Page source path '{snapshot.PageClass.SourceFilePath}' has no parent directory.");
         var pageFilePath = Path.Combine(pageDirectory, $"{target.PageClassName}.RecorderControls.g.cs");
-        var scenarioFilePath = Path.Combine(
-            target.OutputDirectory,
-            $"{target.ScenarioClassName}.RecorderScenarios.g.cs");
-        return new AuthoringSaveTarget(pageFilePath, scenarioFilePath, methodName);
+        return new AuthoringSaveTarget(pageFilePath, target.ScenarioFilePath, methodName);
     }
 
     private AuthoringSaveTarget GetOrCreateAutosaveTarget(
@@ -1214,6 +1326,7 @@ internal sealed class AuthoringCodeGenerator
         IReadOnlyList<string> renderedStatements,
         bool containsAssertions,
         bool requiresAsync,
+        bool qualifyTaskReturn,
         bool containsRelativeDates,
         CancellationToken cancellationToken,
         out string? mergedSource,
@@ -1288,7 +1401,8 @@ internal sealed class AuthoringCodeGenerator
             containsRelativeDates,
             isAutosave: false,
             autosaveDestinationId: null,
-            autosaveStateMarker: null);
+            autosaveStateMarker: null,
+            qualifyTaskReturn: qualifyTaskReturn);
         var generatedMethod = CSharpSyntaxTree.ParseText(generatedSource)
             .GetCompilationUnitRoot()
             .DescendantNodes()
@@ -1296,7 +1410,7 @@ internal sealed class AuthoringCodeGenerator
             .Single();
         var updatedClass = existingClass.AddMembers(generatedMethod);
         var updatedRoot = root.ReplaceNode(existingClass, updatedClass);
-        if (requiresAsync && !HasUsingDirective(updatedRoot, "System.Threading.Tasks"))
+        if (requiresAsync && !qualifyTaskReturn && !HasUsingDirective(updatedRoot, "System.Threading.Tasks"))
         {
             updatedRoot = updatedRoot.AddUsings(
                 SyntaxFactory.UsingDirective(SyntaxFactory.ParseName("System.Threading.Tasks")));

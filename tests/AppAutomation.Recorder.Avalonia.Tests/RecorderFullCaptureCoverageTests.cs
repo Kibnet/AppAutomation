@@ -46,6 +46,7 @@ public sealed class RecorderFullCaptureCoverageTests
                     RecordedActionKind.CaptureCheckpoint => preview.Contains("var ", StringComparison.Ordinal),
                     RecordedActionKind.CaptureCopiedValue => preview.Contains("CopyTextToClipboardAsync", StringComparison.Ordinal),
                     RecordedActionKind.AssertValue => preview.Contains("Assert.That", StringComparison.Ordinal),
+                    RecordedActionKind.CallMethod => preview == "await PrepareAsync();" && findings.Count == 0,
                     _ => preview.Contains($"Page.{step.ActionKind}(", StringComparison.Ordinal)
                 };
                 await Assert.That(rendersExpectedShape).IsEqualTo(true);
@@ -365,6 +366,11 @@ public sealed class RecorderFullCaptureCoverageTests
         [
             new RecordedStep(RecordedActionKind.EnterText, Descriptor("SearchBox", UiControlType.TextBox), StringValue: "alpha"),
             new RecordedStep(RecordedActionKind.ClickButton, Descriptor("RunButton", UiControlType.Button)),
+            new RecordedStep(RecordedActionKind.CallMethod, TargetControl: null)
+            {
+                MethodCall = new("sample-project", "Sample.Scenarios", "Sample", "global::Sample.Scenarios",
+                    "PrepareAsync", StaticReceiver: null, ReturnsTask: true)
+            },
             new RecordedStep(RecordedActionKind.SetChecked, Descriptor("AgreeCheckBox", UiControlType.CheckBox), BoolValue: true),
             new RecordedStep(RecordedActionKind.SetToggled, Descriptor("PinToggleButton", UiControlType.ToggleButton), BoolValue: true),
             new RecordedStep(RecordedActionKind.SelectComboItem, Descriptor("OperationCombo", UiControlType.ComboBox), StringValue: "GCD"),

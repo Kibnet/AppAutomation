@@ -667,7 +667,7 @@ internal sealed partial class RecorderSession :
     public bool RetryStepValidation(Guid stepId)
     {
         var index = _journal.IndexOf(stepId);
-        if (index < 0)
+        if (index < 0 || Steps[index].ActionKind == RecordedActionKind.CallMethod)
         {
             return false;
         }
@@ -746,11 +746,15 @@ internal sealed partial class RecorderSession :
         {
             _scenarioTarget.RestoreDraft(result.DraftIdentity);
         }
+        RememberMethodChoicesForJournal(result.MethodChoices);
 
         var graphValidation = ApplyScenarioGraphValidation();
         UpdateLatestPreviewFromSteps();
-        SetStatus(graphValidation.Success ? result.Message : $"{result.Message} Some steps need repair: {graphValidation.Error}",
-            graphValidation.Success ? RecorderValidationStatus.Valid : RecorderValidationStatus.Invalid);
+        var restoreError = graphValidation.Error
+            ?? Steps.FirstOrDefault(static step => !step.IsIgnored && step.ActionKind == RecordedActionKind.CallMethod
+                && !step.CanPersist)?.ValidationMessage;
+        SetStatus(restoreError is null ? result.Message : $"{result.Message} Some steps need repair: {restoreError}",
+            restoreError is null ? RecorderValidationStatus.Valid : RecorderValidationStatus.Invalid);
         return true;
     }
 
@@ -1486,7 +1490,15 @@ internal sealed partial class RecorderSession :
 
     private void ApplySaveResult(RecorderSaveResult result)
     {
-        var status = !result.Success
+        if (result.MethodCallErrors is { } methodErrors)
+        {
+            _journal.ReplaceAll(Steps.Select(step => step.ActionKind == RecordedActionKind.CallMethod
+                ? RecordedMethodReference.WithValidation(step, methodErrors.GetValueOrDefault(step.StepId)) : step));
+            UpdateLatestPreviewFromSteps(notify: false);
+        }
+
+        var status = !result.Success || (result.MethodCallErrors is { Count: > 0 }
+                && Steps.Any(static step => !step.IsIgnored && step.ActionKind == RecordedActionKind.CallMethod && !step.CanPersist))
             ? RecorderValidationStatus.Invalid
             : result.SkippedStepCount > 0
                 ? RecorderValidationStatus.Warning
@@ -6044,7 +6056,8 @@ internal sealed partial class RecorderSession :
         FlushConfirmedPresenterTime();
         return new RecorderPersistenceSnapshot(
             _journal.ContentRevision,
-            RecorderPersistenceSnapshot.FreezeSteps(Steps.Where(static step => !step.IsIgnored)));
+            RecorderPersistenceSnapshot.FreezeSteps(Steps.Where(static step => !step.IsIgnored
+                || step.ActionKind == RecordedActionKind.CallMethod)));
     }
 
     private RecordedStep RevalidateStep(
@@ -6162,6 +6175,8 @@ internal sealed partial class RecorderSession :
         {
             return step.ValidationMessage!;
         }
+
+        if (step.MethodCall is { } method) return $"Вызвать {method.Name}() при запуске теста.";
 
         if (step.ActionKind == RecordedActionKind.CaptureCheckpoint)
         {

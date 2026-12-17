@@ -76,6 +76,19 @@ internal static class RecorderScenarioGraphValidator
         for (var index = 0; index < steps.Count; index++)
         {
             var step = steps[index];
+            if (step.ActionKind == RecordedActionKind.CallMethod)
+            {
+                if (step.TargetControl is not null || step.MethodCall is not { IsWellFormed: true }
+                    || step.CheckpointId is not null || step.GeneratedValueId is not null || step.DefinesGeneratedValue
+                    || step.CopiedValueId is not null || step.InputCopiedValueId is not null)
+                    stepErrors[step.StepId] = "A method call requires a verified method reference without a UI control or a value declaration.";
+                continue;
+            }
+            if (step.TargetControl is null || step.MethodCall is not null)
+            {
+                stepErrors[step.StepId] = "A UI step requires a control and cannot contain a method reference.";
+                continue;
+            }
             if (!RecorderGeneratedValueFormats.TryGet(step.GeneratedValueKind, out _)
                 || step.GeneratedValueKind != RecorderGeneratedValueKind.Text && step.GeneratedValueId is null
                 || (step.GeneratedNumberOptions is not null || step.GeneratedNumberPreview is not null)

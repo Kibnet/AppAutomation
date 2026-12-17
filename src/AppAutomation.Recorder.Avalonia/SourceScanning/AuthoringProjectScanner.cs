@@ -7,6 +7,10 @@ namespace AppAutomation.Recorder.Avalonia.SourceScanning;
 
 internal sealed class AuthoringProjectScanner
 {
+    internal AuthoringMethodCatalog ScanMethods(AuthoringTargetConfiguration target, CancellationToken cancellationToken,
+        bool includeDirectCalls = false) =>
+        AuthoringMethodCatalog.Read(target, EnumerateCompilationFiles(target.ProjectDirectory), cancellationToken, includeDirectCalls);
+
     public ScenarioDestinationDiscoveryResult DiscoverScenarioDestinations(
         string? projectDirectory,
         string? scenarioNamespaceRoot,
@@ -100,9 +104,7 @@ internal sealed class AuthoringProjectScanner
         var pageDeclarations = new List<(string FilePath, ClassDeclarationSyntax Declaration)>();
         var scenarioDeclarations = new List<(string FilePath, ClassDeclarationSyntax Declaration)>();
 
-        var syntaxTrees = Directory
-            .EnumerateFiles(target.ProjectDirectory, "*.cs", SearchOption.AllDirectories)
-            .Where(static filePath => !IsIgnoredPath(filePath))
+        var syntaxTrees = EnumerateCompilationFiles(target.ProjectDirectory)
             .OrderBy(static path => path, StringComparer.Ordinal)
             .Select(filePath => CSharpSyntaxTree.ParseText(
                 File.ReadAllText(filePath),
@@ -218,10 +220,12 @@ internal sealed class AuthoringProjectScanner
 
     private static IEnumerable<string> EnumerateSourceFiles(string projectDirectory)
     {
-        return Directory
-            .EnumerateFiles(projectDirectory, "*.cs", SearchOption.AllDirectories)
-            .Where(static filePath => !IsIgnoredPath(filePath) && !IsGeneratedFile(filePath));
+        return EnumerateCompilationFiles(projectDirectory).Where(static filePath => !IsGeneratedFile(filePath));
     }
+
+    private static IEnumerable<string> EnumerateCompilationFiles(string projectDirectory) =>
+        Directory.EnumerateFiles(projectDirectory, "*.cs", SearchOption.AllDirectories)
+            .Where(static filePath => !IsIgnoredPath(filePath));
 
     private static bool IsGeneratedFile(string filePath)
     {
