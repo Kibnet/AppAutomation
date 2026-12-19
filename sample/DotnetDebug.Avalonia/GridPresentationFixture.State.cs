@@ -11,6 +11,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.VisualTree;
 using Eremex.AvaloniaUI.Controls.DataGrid;
+using Eremex.AvaloniaUI.Controls.Editors;
 
 namespace DotnetDebug.Avalonia;
 
@@ -18,10 +19,15 @@ public static partial class GridPresentationFixture
 {
     public const string StateEnvironmentVariable = "APPAUTOMATION_GRID_PRESENTATION_STATE";
 
-    public static GridAutomationCatalog CreateStateCatalog()
+    public static GridAutomationCatalog CreateStateCatalog(bool objectKeys)
     {
         var table = GridAutomationDefinition.ByAutomationIds("Table", "PresentationGrid", "PresentationGrid");
-        return new GridAutomationCatalog().Add(table.WithColumns(GridColumnDefinition.Auto("Unit"), GridColumnDefinition.Auto("Volume")))
+        table = objectKeys
+            ? table.WithColumns(CreateCatalog().Single().Columns.ToArray()).IdentifyRowsBy("RowKey")
+            : table.WithColumns(GridColumnDefinition.Auto("Area"), GridColumnDefinition.Auto("Code"),
+                    GridColumnDefinition.Auto("Unit"), GridColumnDefinition.Auto("Volume").AsValue(GridCellValueKind.Number))
+                .IdentifyRowsBy("Area", "Code");
+        return new GridAutomationCatalog().Add(table)
             .Add(GridAutomationDefinition.ByAutomationIds("OtherTable", "ComparisonGrid", "ComparisonGrid")
                 .WithColumns(GridColumnDefinition.Auto("Unit"), GridColumnDefinition.Auto("Volume")));
     }
@@ -35,7 +41,7 @@ public static partial class GridPresentationFixture
         new() { Area = "west", Code = "B", Unit = "kg", Volume = 17 }
     ];
 
-    private static Action AddStateControls(StackPanel root, DataGridControl grid,
+    private static Action AddStateControls(StackPanel root, DataGridControl grid, bool objectKeys,
         Action<string, Action> addButton)
     {
         Mark(root, "StateScope");
@@ -54,8 +60,13 @@ public static partial class GridPresentationFixture
         grid.Height = 155;
         var unit = grid.Columns["Unit"]!;
         var volume = grid.Columns["Volume"]!;
-        unit.Header = volume.Header = "Value";
+        unit.ReadOnly = false;
+        unit.EditorProperties = new TextEditorProperties();
+        // The separate object-key scenario captures through the existing grid metadata path.
+        if (!objectKeys) unit.Header = volume.Header = "Value";
         grid.Columns["Product"]!.Width = new GridLength(360);
+        foreach (var key in new[] { "Area", "Code" })
+            grid.Columns.Add(new GridColumn { FieldName = key, Header = key, IsVisible = false, ReadOnly = true });
         var other = Mark(new DataGridControl
         {
             Width = 220, Height = grid.Height, ShowGroupPanel = false, ItemsSource = Array.Empty<Row>(),
@@ -84,6 +95,8 @@ public static partial class GridPresentationFixture
         grid.ShowingEditor += (_, args) =>
         {
             attempts++;
+            if (grid.GetSourceItemByRowIndex(args.RowIndex) is Row row && IsReadOnly(row, args.Column))
+                args.Cancel = true;
             RefreshAudit();
         };
         grid.ShownEditor += (_, _) => { opened++; RefreshAudit(); };
@@ -110,6 +123,13 @@ public static partial class GridPresentationFixture
             if (audit.Text != text) audit.Text = text;
         }
 
+        bool IsReadOnly(Row row, GridColumn column)
+        {
+            if (column.ReadOnly || !(column.AllowEditing ?? grid.AllowEditing)) return true;
+            var lockText = (row.Area == "east") == (row.Code == "A");
+            return column.FieldName switch { "Unit" => lockText, "Volume" => !lockText, _ => false };
+        }
+
         IEnumerable<Row> View() => Enumerable.Range(0, grid.VisibleRowCount)
             .Select(grid.GetSourceItemByVisibleRowIndex).OfType<Row>();
 
@@ -126,6 +146,8 @@ public static partial class GridPresentationFixture
             grid.UpdateLayout();
         });
         addButton("EmptyTable", () => grid.ItemsSource = new ObservableCollection<Row>());
+        addButton("DisableTable", () => grid.IsEnabled = false);
+        addButton("LockTable", () => grid.AllowEditing = false);
         addButton("StaleState", () => publication = "stale");
         addButton("PendingState", () => publication = "pending");
         addButton("ConflictState", () => publication = "conflict");
@@ -160,6 +182,17 @@ public static partial class GridPresentationFixture
             foreach (var field in new[] { "Unit", "Volume" })
                 facts.Add(UiStateFact.Column(AutomationProperties.GetAutomationId(table)!, field, table.Columns[field]!.IsVisible));
 
+            // Only a few addresses are published, but each count covers the entire current view.
+            foreach (var group in View().GroupBy(row => (row.Area, Code: objectKeys ? GridRowObjectKey.Get(row) : row.Code)))
+            {
+                if (group.Key.Area == "middle") continue;
+                var key = objectKeys
+                    ? GridRowSelector.ByCell("RowKey", group.Key.Code)
+                    : GridRowSelector.ByCell("Area", group.Key.Area).AndCell("Code", group.Key.Code);
+                foreach (var column in new[] { unit, volume })
+                    facts.Add(UiStateFact.Cell("PresentationGrid", key, column.FieldName!,
+                        IsReadOnly(group.First(), column), group.Count()));
+            }
             var snapshot = new UiStateSnapshot("StateScope", instanceId, ++revision, publication != "pending", facts.ToArray());
             AutomationProperties.SetItemStatus(root, snapshot.Stamp);
             if (publication != "stale") AutomationProperties.SetItemStatus(status, snapshot.ToAutomationValue());

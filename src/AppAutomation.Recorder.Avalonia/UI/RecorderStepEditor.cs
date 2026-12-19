@@ -134,7 +134,7 @@ internal sealed class RecorderStepEditor : Border
 
         if (draft.StateAddress is { } address)
         {
-            _stateFields = new(address, draft.BoolValue, draft.WaitForValue);
+            _stateFields = new(address, draft.ValueAccessorKind, draft.BoolValue, draft.WaitForValue);
             fields.Children.Add(_stateFields);
         }
         else if (draft.EditKind == RecorderStepEditKind.Assertion)

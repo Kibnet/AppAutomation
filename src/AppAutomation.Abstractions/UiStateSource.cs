@@ -47,7 +47,7 @@ internal sealed record UiStateSource(string ScopeId, string StatusId, HashSet<st
 internal delegate UiStateObservation UiStateProbe(UiStateRequest request);
 internal readonly record struct UiStateObservation(bool? Value, string? Reason = null);
 
-internal sealed class UiStateRequest(string? column, UiOperationTimeoutBudget budget, bool? expected)
+internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOperationTimeoutBudget budget, bool? expected)
 {
     private string? _owner;
     private long _revision;
@@ -107,7 +107,7 @@ internal sealed class UiStateRequest(string? column, UiOperationTimeoutBudget bu
                     : new(visibility);
             if (visibility != true)
                 return new(null, "The grid is not visible.");
-            if (gridColumn is not null && columnVisible?.Invoke(target, gridColumn) is bool value)
+            if (row is null && gridColumn is not null && columnVisible?.Invoke(target, gridColumn) is bool value)
                 return new(value);
             throw new NotSupportedException("No authoritative state is available. Register a state source with WithStateSource.");
         }
@@ -141,12 +141,12 @@ internal sealed class UiStateRequest(string? column, UiOperationTimeoutBudget bu
         var control = find(host, id, UiLocatorKind.AutomationId);
         _ = budget.Remaining;
         bool? nativeVisible = control is null ? null : visible(control);
-        var nativeColumn = control is not null && gridColumn is not null && nativeVisible != false
+        var nativeColumn = row is null && control is not null && gridColumn is not null && nativeVisible != false
             ? columnVisible?.Invoke(control, gridColumn) : null;
         if (status(host) != stamp)
             return new(null, "State changed during observation.");
 
-        var published = FindFact(snapshot, id, null);
+        var published = FindFact(snapshot, id, null, null);
         if (published is not null && definition.ControlType != UiControlType.AutomationElement
             && (control is null || published.ControlType.HasValue) && published.ControlType != definition.ControlType)
             throw new InvalidOperationException($"Expected {definition.ControlType} at '{id}', found "
@@ -157,10 +157,12 @@ internal sealed class UiStateRequest(string? column, UiOperationTimeoutBudget bu
         if (control is null || (published?.Value ?? nativeVisible) != true)
             return new(null, "The grid is unavailable or hidden.");
 
-        var fact = FindFact(snapshot, id, column);
-        if (fact is null)
-            return new(null, "Column not present in the current state.");
-        CheckConsistency(fact, nativeColumn);
+        var fact = FindFact(snapshot, id, column, row);
+        if (fact is null || fact.Matches == 0)
+            return new(null, "Column or row not present in the current state.");
+        if (fact.Matches > 1)
+            throw new InvalidOperationException("The selected cell's row is ambiguous in the current view.");
+        if (row is null) CheckConsistency(fact, nativeColumn);
         return Observed(fact);
 
         UiStateObservation Observed(UiStateFact current)
@@ -178,6 +180,9 @@ internal sealed class UiStateRequest(string? column, UiOperationTimeoutBudget bu
             $"Register the columns of '{definition.PropertyName}' with WithGridAutomation.");
         if (grid.FindColumn(column) is not { IsObjectKey: false } target)
             throw new InvalidOperationException($"Unknown or non-visual grid column '{column}'.");
+        if (row is not null && (row.Conditions.Count != grid.RowIdentityColumns.Count
+            || row.Conditions.Any(c => !grid.RowIdentityColumns.Contains(c.ColumnName, StringComparer.Ordinal))))
+            throw new InvalidOperationException("The row selector must match all registered identity columns.");
         return target;
     }
 
@@ -187,9 +192,11 @@ internal sealed class UiStateRequest(string? column, UiOperationTimeoutBudget bu
             throw new InvalidOperationException("The published state conflicts with the native UI state.");
     }
 
-    private static UiStateFact? FindFact(UiStateSnapshot snapshot, string id, string? name)
+    private static UiStateFact? FindFact(UiStateSnapshot snapshot, string id, string? name, GridRowSelector? selector)
     {
-        var matches = snapshot.Facts.Where(f => f.AutomationId == id && f.ColumnName == name).Take(2).ToArray();
+        var key = selector is null ? null : GridRowSelectionSet.Key(selector);
+        var matches = snapshot.Facts.Where(f => f.AutomationId == id && f.ColumnName == name
+            && (f.Row is null ? key is null : key is not null && GridRowSelectionSet.Key(f.Row) == key)).Take(2).ToArray();
         if (matches.Length > 1)
             throw new InvalidOperationException("The state source contains duplicate facts for the requested address.");
         return matches.SingleOrDefault();

@@ -5,12 +5,14 @@ namespace AppAutomation.Abstractions;
 
 /// <summary>
 /// A logical state exposed by the UI, independent of realization and viewport position.
-/// Use automation IDs and logical column keys.
+/// Use automation IDs, logical column keys and only technical row identities.
 /// </summary>
 public sealed record UiStateFact(
     string AutomationId,
     [property: JsonRequired] bool Value,
-    string? ColumnName = null)
+    string? ColumnName = null,
+    GridRowCondition[]? Row = null,
+    int? Matches = null)
 {
     /// <summary>Type of the actual root, required for typed targets with no native peer.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -26,6 +28,13 @@ public sealed record UiStateFact(
     /// <summary>Visibility in the current schema, including columns outside the viewport.</summary>
     public static UiStateFact Column(string gridAutomationId, string columnName, bool visible) =>
         new(gridAutomationId, visible, columnName);
+
+    /// <summary>
+    /// The effective read-only state of one cell. Count matches in the complete current view,
+    /// not just among the rows that publish a fact or have a realized container.
+    /// </summary>
+    public static UiStateFact Cell(string gridAutomationId, GridRowSelector row, string columnName, bool readOnly, int matches) =>
+        new(gridAutomationId, readOnly, columnName, row.Conditions.ToArray(), matches);
 }
 
 /// <summary>
@@ -62,8 +71,13 @@ public sealed record UiStateSnapshot(
         {
             if (fact is null || string.IsNullOrWhiteSpace(fact.AutomationId)
                 || fact.ControlType is { } type && (fact.ColumnName is not null || !Enum.IsDefined(type))
-                || fact.ColumnName is not null && string.IsNullOrWhiteSpace(fact.ColumnName))
-                throw new InvalidOperationException("Invalid control or column address in the UI state source.");
+                || fact.ColumnName is not null && string.IsNullOrWhiteSpace(fact.ColumnName)
+                || fact.Row is null && fact.Matches is not null
+                || fact.Row is { } parts && (fact.ColumnName is null || parts.Length == 0
+                    || fact.Matches is null or < 0
+                    || parts.Any(p => p is null || string.IsNullOrWhiteSpace(p.ColumnName) || p.Value is null)
+                    || parts.Select(p => p.ColumnName).Distinct(StringComparer.Ordinal).Count() != parts.Length))
+                throw new InvalidOperationException("Invalid control, column or cell address in the UI state source.");
         }
     }
 

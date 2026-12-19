@@ -593,6 +593,42 @@ public sealed class UiPageExtensionsTests
     }
 
     [Test]
+    public async Task ReadIsVisible_DistinguishesHiddenPropertiesFromOverrides()
+    {
+        var state = new UiStateSnapshot("Owner", "one", 1, true,
+            [UiStateFact.Visible("SaveButton", false, UiControlType.Button), UiStateFact.Visible("OtherSave", true),
+             UiStateFact.Visible("AgreeCheck", false), UiStateFact.Visible("OtherCheck", true)]);
+        var page = new DerivedStatePage(new StateResolver(() => (state, state.Stamp))
+            .WithStateSource("Owner", "Status", "SaveButton", "AgreeCheck"));
+        StatePage basePage = page;
+
+        await Assert.That(basePage.ReadIsVisible(static p => p.SaveButton)).IsFalse();
+        await Assert.That(page.ReadIsVisible(static p => p.SaveButton)).IsTrue();
+        await Assert.That(basePage.ReadIsVisible(static p => p.AgreeCheck)).IsTrue();
+    }
+
+    [Test]
+    public async Task CellReadOnly_UsesPublishedRuleWithoutQueryingColumnVisibility()
+    {
+        var row = GridRowSelector.ByCell("Id", "42");
+        var state = new UiStateSnapshot("Owner", "one", 1, true,
+            [UiStateFact.Cell("Table", row, "Amount", readOnly: true, matches: 1)]);
+        var definition = new UiControlDefinition("Table", UiControlType.Grid, "Table")
+        {
+            StateSource = new("Owner", "Status", ["Table"]),
+            StateGrid = GridAutomationDefinition.ByAutomationIds("Table", "Table", "Table")
+                .WithColumns(GridColumnDefinition.Auto("Id"), GridColumnDefinition.Auto("Amount"))
+                .IdentifyRowsBy("Id")
+        };
+        var request = new UiStateRequest("Amount", row, UiOperationTimeoutBudget.Start(5000, "read-only"), null);
+        var result = request.Observe(definition, "window", static (_, id, _) => id,
+            id => id == "Owner" ? state.Stamp : state.ToAutomationValue(), static _ => true,
+            columnVisible: static (_, _) => throw new InvalidOperationException("Ambiguous native column."));
+
+        await Assert.That(result.Value).IsEqualTo(true);
+    }
+
+    [Test]
     public async Task VisibilityWait_SkipsUnchangedPublicationAndRechecksUniqueTargetBeforeSuccess()
     {
         var state = new UiStateSnapshot("Owner", "one", 1, true, [UiStateFact.Visible("SaveButton", false)]);
@@ -600,7 +636,7 @@ public sealed class UiPageExtensionsTests
         {
             StateSource = new("Owner", "Status", ["SaveButton"])
         };
-        var request = new UiStateRequest(null, UiOperationTimeoutBudget.Start(5000, "visibility"), true);
+        var request = new UiStateRequest(null, null, UiOperationTimeoutBudget.Start(5000, "visibility"), true);
         var payloads = 0;
         string Status(string id)
         {
@@ -1563,16 +1599,24 @@ public sealed class UiPageExtensionsTests
         public ITextBoxControl SearchBox => Resolve<ITextBoxControl>(TextPageDefinitions.SearchBox);
     }
 
-    private sealed class StatePage : UiPage
+    private class StatePage : UiPage
     {
         public StatePage(IUiControlResolver resolver)
             : base(resolver)
         {
         }
 
-        public ICheckBoxControl AgreeCheck => Resolve<ICheckBoxControl>(StatePageDefinitions.AgreeCheck);
+        public virtual ICheckBoxControl AgreeCheck => Resolve<ICheckBoxControl>(StatePageDefinitions.AgreeCheck);
 
         public IButtonControl SaveButton => Resolve<IButtonControl>(StatePageDefinitions.SaveButton);
+    }
+
+    [UiControl("SaveButton", UiControlType.Button, "OtherSave")]
+    [UiControl("AgreeCheck", UiControlType.CheckBox, "OtherCheck")]
+    private sealed class DerivedStatePage(IUiControlResolver resolver) : StatePage(resolver)
+    {
+        public new IButtonControl SaveButton => throw new NotSupportedException();
+        public override ICheckBoxControl AgreeCheck => throw new NotSupportedException();
     }
 
     private sealed class ListPage : UiPage

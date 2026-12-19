@@ -8,26 +8,41 @@ public static partial class UiPageExtensions
     /// <summary>Reads logical visibility, independent of scrolling. Missing elements do not mean false.</summary>
     public static bool ReadIsVisible<TSelf>(this TSelf page, Expression<Func<TSelf, IUiControl>> selector)
         where TSelf : UiPage =>
-        ObserveState(page, selector, null, null, 5000, nameof(ReadIsVisible));
+        ObserveState(page, selector, null, null, null, 5000, nameof(ReadIsVisible));
 
     /// <summary>Waits for an explicit visibility state without interacting with the target.</summary>
     public static TSelf WaitUntilIsVisible<TSelf>(this TSelf page, Expression<Func<TSelf, IUiControl>> selector,
         bool expected, int timeoutMs = 5000) where TSelf : UiPage
     {
-        ObserveState(page, selector, null, expected, timeoutMs, nameof(WaitUntilIsVisible));
+        ObserveState(page, selector, null, null, expected, timeoutMs, nameof(WaitUntilIsVisible));
         return page;
     }
 
     /// <summary>Reads the visibility of the logical column, not its header's viewport position.</summary>
     public static bool ReadIsVisible<TSelf>(this TSelf page, Expression<Func<TSelf, IGridControl>> selector,
         string columnName) where TSelf : UiPage =>
-        ObserveState(page, selector, RequireColumn(columnName), null, 5000, nameof(ReadIsVisible));
+        ObserveState(page, selector, RequireColumn(columnName), null, null, 5000, nameof(ReadIsVisible));
 
     /// <summary>Waits for a known column in a loaded grid to become visible or hidden.</summary>
     public static TSelf WaitUntilIsVisible<TSelf>(this TSelf page, Expression<Func<TSelf, IGridControl>> selector,
         string columnName, bool expected, int timeoutMs = 5000) where TSelf : UiPage
     {
-        ObserveState(page, selector, RequireColumn(columnName), expected, timeoutMs, nameof(WaitUntilIsVisible));
+        ObserveState(page, selector, RequireColumn(columnName), null, expected, timeoutMs, nameof(WaitUntilIsVisible));
+        return page;
+    }
+
+    /// <summary>Reads the effective editing rule for one uniquely addressed cell, without opening its editor.</summary>
+    public static bool ReadIsReadOnly<TSelf>(this TSelf page, Expression<Func<TSelf, IGridControl>> selector,
+        GridRowSelector row, string columnName) where TSelf : UiPage =>
+        ObserveState(page, selector, RequireColumn(columnName), row ?? throw new ArgumentNullException(nameof(row)),
+            null, 5000, nameof(ReadIsReadOnly));
+
+    /// <summary>Waits for an explicit editing rule for one cell. Disabled is not synonymous with read-only.</summary>
+    public static TSelf WaitUntilIsReadOnly<TSelf>(this TSelf page, Expression<Func<TSelf, IGridControl>> selector,
+        GridRowSelector row, string columnName, bool expected, int timeoutMs = 5000) where TSelf : UiPage
+    {
+        ObserveState(page, selector, RequireColumn(columnName), row ?? throw new ArgumentNullException(nameof(row)),
+            expected, timeoutMs, nameof(WaitUntilIsReadOnly));
         return page;
     }
 
@@ -38,16 +53,17 @@ public static partial class UiPageExtensions
     }
 
     private static bool ObserveState<TSelf, TControl>(TSelf page, Expression<Func<TSelf, TControl>> selector,
-        string? column, bool? expected, int timeoutMs, string operation)
+        string? column, GridRowSelector? row, bool? expected, int timeoutMs, string operation)
         where TSelf : UiPage
     {
         ArgumentNullException.ThrowIfNull(page);
         ArgumentNullException.ThrowIfNull(selector);
         var started = DateTimeOffset.UtcNow;
         var budget = UiOperationTimeoutBudget.Start(timeoutMs, operation);
-        var request = new UiStateRequest(column, budget, expected);
+        var request = new UiStateRequest(column, row, budget, expected);
         var property = TryGetPropertyName(selector);
-        var address = property + (column is null ? "" : "." + column);
+        var address = property + (column is null ? "" : "." + column)
+            + (row is null ? "" : $" (key: {string.Join(", ", row.Conditions.Select(c => c.ColumnName))})");
         var last = new UiStateObservation(null, "No observation.");
         try
         {
@@ -94,8 +110,15 @@ public static partial class UiPageExtensions
             || member.Expression != selector.Parameters[0])
             throw new ArgumentException("Select a property of the current page.", nameof(selector));
 
+        const BindingFlags declared = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+        var getter = property.GetMethod!.GetBaseDefinition();
         for (var type = pageType; type is not null && type != typeof(UiPage); type = type.BaseType)
         {
+            // Overrides share a getter slot; a new property with the same name has its own locator.
+            if (type != property.DeclaringType
+                && type.GetProperty(property.Name, declared)?.GetMethod?.GetBaseDefinition() != getter)
+                continue;
+
             if (TryGetControlDefinition(type, property.Name) is { } definition)
                 return definition;
             var attributes = type.GetCustomAttributes<UiControlAttribute>(inherit: false)

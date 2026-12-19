@@ -82,7 +82,8 @@ internal interface IRecorderCheckpointSessionDetails
 
     void CaptureReadOnlyAssertion(RecorderCheckTargetSelection selection);
 
-    string? CaptureStateAssertion(RecorderCheckTargetSelection selection, bool expected, bool waitForValue);
+    string? CaptureStateAssertion(RecorderCheckTargetSelection selection, bool expected, bool waitForValue,
+        IReadOnlyList<RecordedGridRowCondition>? row);
 
     void CaptureCurrentValueAssertion(RecorderCheckTargetSelection selection);
 
@@ -168,6 +169,7 @@ internal sealed record RecorderCheckTargetSelection(
 internal sealed record RecorderStateCheck(
     RecordedStep Prototype,
     string Address,
+    IReadOnlyList<IReadOnlyList<RecorderGridRowVariableOption>> KeySources,
     long Revision);
 
 internal sealed class RecorderCheckTargetSelectedEventArgs(RecorderCheckTargetSelection selection) : EventArgs

@@ -33,6 +33,8 @@ internal sealed class RecorderGridTargetVariables
         var rows = new List<Target>();
         foreach (var step in steps.Where(step => !step.IsIgnored && !graph.StepErrors.ContainsKey(step.StepId)))
         {
+            // A cell state is bound explicitly. Never infer a different row or bootstrap one here.
+            if (RecorderStateAssertion.IsState(step)) continue;
             var capturesValue = RecorderValueCaptureAddress.RequiresReplayAddress(step);
             if (step.GridRowSourceMode == RecorderGridRowSourceMode.CurrentTableRow
                 && step.CheckpointId is { } checkpointId && rowAnchorNames.TryGetValue(checkpointId, out var anchorName))

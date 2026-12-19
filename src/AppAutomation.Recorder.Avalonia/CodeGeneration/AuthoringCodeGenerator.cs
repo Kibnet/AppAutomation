@@ -814,7 +814,11 @@ internal sealed class AuthoringCodeGenerator
     private static string GeneratePreviewForStep(RecordedStep step, IReadOnlyList<RecordedStep> scenarioSteps,
         RecorderScenarioGraphValidationResult graphValidation, IReadOnlySet<string>? locals)
     {
-        if (graphValidation.StepErrors.TryGetValue(step.StepId, out var error))
+        var error = graphValidation.StepErrors.GetValueOrDefault(step.StepId);
+        // The journal still renders ignored steps, which are absent from its active graph.
+        if (error is null && step.IsIgnored && RecorderStateAssertion.IsCell(step))
+            error = RecorderStateAssertion.ValidateBinding(step, scenarioSteps);
+        if (error is not null)
         {
             return $"// AppAutomation recorder graph error: {RecorderStatementEmitter.SanitizeCommentText(error)}";
         }

@@ -1112,23 +1112,23 @@ internal sealed partial class RecorderGridCaptureResolver
         int rowIndex,
         int? columnIndex,
         bool excludeTargetColumnFromIdentity,
-        IReadOnlyList<object?>? captureItems = null)
+        IReadOnlyList<object?>? captureItems = null,
+        bool capturePosition = true)
     {
-        var items = captureItems;
-        if (!_controlReader.TryFindControl(hint.SourceLocatorValue, hint.SourceLocatorKind, out var gridSource)
-            || items is null && !TryReadItemsSource(gridSource, out items))
-        {
-            return new RecorderGridRowCaptureResult(null,
-                $"Grid '{definition.PagePropertyName}' does not expose the configured ItemsSource for stable row capture.");
-        }
+        if (!_controlReader.TryFindControl(hint.SourceLocatorValue, hint.SourceLocatorKind, out var gridSource))
+            return new(null, $"Grid '{definition.PagePropertyName}' was not found for stable row capture.");
 
         var usesObjectIdentity = definition.Columns.Any(static column => column.IsObjectKey);
-        if (usesObjectIdentity)
+        // A caller that resolved the row from a view must use that same snapshot for its index and identity.
+        var items = captureItems;
+        if (items is null && usesObjectIdentity)
         {
             if (!NativeGridSelectionAccess.TryReadCurrentView(gridSource, out var currentView))
-                return new RecorderGridRowCaptureResult(null, $"Grid '{definition.PagePropertyName}' requires an authoritative current view for object-key recording.");
+                return new(null, $"Grid '{definition.PagePropertyName}' requires an authoritative current view for object-key recording.");
             items = currentView;
         }
+        if (items is null && !TryReadItemsSource(gridSource, out items))
+            return new(null, $"Grid '{definition.PagePropertyName}' does not expose the configured ItemsSource for stable row capture.");
 
         if (rowIndex < 0 || rowIndex >= items.Count || items[rowIndex] is not { } item)
         {
@@ -1219,11 +1219,9 @@ internal sealed partial class RecorderGridCaptureResolver
                 + "Add another column to IdentifyRowsBy(...).");
         }
 
-        var capturedViewPosition = TryResolveCurrentGridViewPosition(
-            gridSource,
-            definition,
-            items,
-            item);
+        var capturedViewPosition = capturePosition
+            ? TryResolveCurrentGridViewPosition(gridSource, definition, items, item)
+            : null;
         var conditions = effectiveIdentityColumns
             .Select((columnName, index) => new RecordedGridRowCondition(columnName, identityValues[index])
             {

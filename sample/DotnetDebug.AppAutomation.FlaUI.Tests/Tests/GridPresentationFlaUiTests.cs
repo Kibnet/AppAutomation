@@ -24,27 +24,36 @@ public sealed class GridPresentationFlaUiTests
     public Task StateOfColumns() => VerifyState(page => page.VerifyColumns());
 
     [Test]
+    public Task StateOfCells() => VerifyState(page => page.VerifyCells());
+
+    [Test]
+    public Task StateOfObjectKey() => VerifyState(page => page.VerifyBoundObjectKey(), objectKeys: true);
+
+    [Test]
     public Task StateOfInvalidTargets() => VerifyState(page => page.VerifyInvalidState());
 
     [Test]
-    public async Task StateFromNativeControlsDoesNotGuessMissingPeers()
+    public async Task StateFromNativeControlsDoesNotGuessMissingPeersOrCellRules()
     {
         DesktopUiAvailabilityGuard.SkipIfUnavailable();
         using var session = Launch("en-US", stateMode: "named");
         var page = new GridStatePage(new FlaUiControlResolver(session.MainWindow, session.ConditionFactory)
-            .WithGridAutomation(GridPresentationFixture.CreateStateCatalog()));
+            .WithGridAutomation(GridPresentationFixture.CreateStateCatalog(false)));
         page.WaitUntilIsVisible(static p => p.Editor, true);
         await Assert.That(() => page.ReadIsVisible(static p => p.SaveButton)).Throws<UiOperationException>();
         await Assert.That(() => page.ReadIsVisible(static p => p.OtherTable, "Volume"))
             .Throws<UiOperationException>().WithMessageContaining("WithStateSource");
+        var row = GridRowSelector.ByCell("Area", "east").AndCell("Code", "A");
+        await Assert.That(() => page.ReadIsReadOnly(static p => p.Table, row, "Unit"))
+            .Throws<UiOperationException>().WithMessageContaining("WithStateSource");
     }
 
-    private static async Task VerifyState(Func<GridStatePage, Task> scenario)
+    private static async Task VerifyState(Func<GridStatePage, Task> scenario, bool objectKeys = false)
     {
         DesktopUiAvailabilityGuard.SkipIfUnavailable();
-        using var session = Launch("en-US", stateMode: "named");
+        using var session = Launch("en-US", stateMode: objectKeys ? "objects" : "named");
         var page = GridStatePage.Create(new FlaUiControlResolver(session.MainWindow, session.ConditionFactory),
-            GridPresentationFixture.CreateStateCatalog());
+            GridPresentationFixture.CreateStateCatalog(objectKeys));
         page.WaitUntilIsVisible(static p => p.Editor, true);
         await scenario(page);
     }

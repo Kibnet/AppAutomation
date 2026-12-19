@@ -208,7 +208,229 @@ public sealed class RecorderStateAssertionTests
         await Assert.That(captionOnly.StateCheckError).Contains("source field");
     });
 
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public Task CellRequiresEveryKeyAndKeepsItsAddressThroughEditAndRestore(bool emptyNumber) => OnUI(async () =>
+    {
+        var selected = new StateRow("west", "A", emptyNumber ? null : 12);
+        var other = new StateRow("east", "A", 12);
+        var input = new TextBox
+        {
+            Text = emptyNumber ? "" : "12",
+            IsReadOnly = true,
+            DataContext = new StateCell(selected, new Column("Amount", "Amount"), selected.Amount)
+        };
+        var grid = new StateGrid
+        {
+            ItemsSource = [other, selected, new StateRow("west", "A", 55)],
+            CollectionView = [selected, other],
+            Children = { new Border { DataContext = selected, Child = input } }
+        };
+        AutomationProperties.SetAutomationId(grid, "LiveGrid");
+        var area = new TextBox { Text = "west" };
+        var code = new TextBox { Text = "A" };
+        AutomationProperties.SetAutomationId(area, "AreaInput");
+        AutomationProperties.SetAutomationId(code, "CodeInput");
+        var root = new StackPanel { Children = { area, code, grid } };
+        Arrange(root);
+        var definition = GridAutomationDefinition.ByAutomationIds("Table", "LiveGrid", "LiveGrid")
+            .WithColumns(GridColumnDefinition.Auto("Area"), GridColumnDefinition.Auto("Code"),
+                GridColumnDefinition.Map("Volume").FromField("Amount").AsValue(GridCellValueKind.Number))
+            .IdentifyRowsBy("Area", "Code");
+        IReadOnlyList<RecordedStep> captured = [];
+        using var session = CreateSession(root, definition, steps => captured = steps);
+        var details = (IRecorderCheckpointSessionDetails)session;
+        details.CaptureCheckpoint(Select(session, area), "areaKey");
+        details.CaptureCheckpoint(Select(session, code), "codeKey");
+        var overlay = Attach(session);
+        var selection = Select(session, input);
+        await Assert.That(selection.StateCheck).IsNotNull().Because(selection.StateCheckError ?? selection.ValueDescriptionError ?? string.Empty);
+        await Assert.That(overlay.CreateCheckMenuForTesting(selection).Items.OfType<MenuItem>()
+            .Any(item => Equals(item.Header, "Read-only…"))).IsTrue();
+        var check = overlay.CreateStateAssertionEditorForTesting(selection);
+        var expected = Find<ComboBox>(check, "RecorderStateExpectedValue");
+        var add = Find<Button>(check, "RecorderStateAdd");
+        await Assert.That((AutomationProperties.GetLabeledBy(expected) as TextBlock)?.Text).IsEqualTo("Read-only");
+        await Assert.That(expected.SelectedItem).IsNull();
+        var firstPart = Find<ComboBox>(check, "RecorderStateKeySource0");
+        var secondPart = Find<ComboBox>(check, "RecorderStateKeySource1");
+        await Assert.That(firstPart.SelectedItem).IsNull();
+        await Assert.That(secondPart.SelectedItem).IsNull();
+        firstPart.SelectedItem = firstPart.Items.OfType<RecorderGridRowVariableOption>().Single();
+        await Assert.That(Find<TextBlock>(check, "RecorderStateValidation").Text).Contains("Code");
+        Click(check, "RecorderStateAdd");
+        await Assert.That(session.StepCount).IsEqualTo(2);
+        secondPart.SelectedItem = secondPart.Items.OfType<RecorderGridRowVariableOption>().Single();
+        await Assert.That(add.IsEnabled).IsFalse();
+        expected.SelectedItem = false;
+        await Assert.That(add.IsEnabled).IsTrue();
+        Click(check, "RecorderStateAdd");
+        await Assert.That(session.StepCount).IsEqualTo(3);
+        const string address = "static page => page.Table, GridRowSelector.ByCell(\"Area\", areaKey).AndCell(\"Code\", codeKey), \"Volume\"";
+        await Assert.That(session.ExportPreview()).Contains($"Page.ReadIsReadOnly({address})).IsEqualTo(false);");
+        var checkId = session.StepJournal[^1].StepId;
+        grid.CollectionView = [other, selected];
+        var edit = OpenEditor(overlay, checkId);
+        var target = Find<TextBlock>(edit, "RecorderStateAddress").Text;
+        await Assert.That(target).Contains("Area: areaKey");
+        await Assert.That(target).Contains("Code: codeKey");
+        await Assert.That(edit.GetLogicalDescendants().OfType<ComboBox>().Count()).IsEqualTo(1);
+        Find<ComboBox>(edit, "RecorderStateExpectedValue").SelectedItem = true;
+        Find<CheckBox>(edit, "RecorderStateWaitUntil").IsChecked = true;
+        Click(edit, "RecorderStepEditApply");
+        var preview = session.ExportPreview();
+        await Assert.That(preview).Contains($"Page.WaitUntilIsReadOnly({address}, true);");
+        await Assert.That(preview).DoesNotContain("GridRowKeyReader.Capture");
+        await Assert.That(preview).DoesNotContain("west");
+        await Assert.That(captured[^1].GridCapturedRowPosition).IsNull();
+        await Assert.That(captured[^1].CapturedDisplayText).IsNull();
+        await Assert.That(captured[^1].GridHeader).IsNull();
+        await Assert.That(input.Text).IsEqualTo(emptyNumber ? "" : "12");
+
+        using var project = RecorderScenarioDestinationProject.Create(
+            RecorderScenarioDestinationSources.CompilableMainWindowPage,
+            RecorderScenarioDestinationSources.CompilableScenario);
+        var options = new AppAutomationRecorderOptions
+        {
+            AuthoringProjectDirectory = project.RootPath,
+            PageNamespace = project.Options.PageNamespace,
+            PageClassName = project.Options.PageClassName,
+            ScenarioSelection = project.Options.ScenarioSelection,
+            GridAutomation = project.Options.GridAutomation.Add(definition)
+        };
+        var context = project.CreateSaveContext("Cell state", "cell-state");
+        var window = RecorderTestWindow.CreateStub();
+        var saved = await project.Generator.AutosaveAsync(window, options, captured, null, context);
+        await Assert.That(saved.Success).IsTrue().Because(saved.Message);
+        var restored = await project.Generator.RestoreAutosaveAsync(window, options, null, context);
+        await Assert.That(restored.Success).IsTrue().Because(restored.Message);
+        await Assert.That(project.Generator.GeneratePreview(restored.Steps)).IsEqualTo(preview);
+
+        await Assert.That(session.MoveStepToIndex(checkId, 0)).IsTrue();
+        await Assert.That(session.InvalidStepCount).IsGreaterThan(0);
+        await Assert.That(session.UndoStepMove()).IsTrue();
+        await Assert.That(session.InvalidStepCount).IsEqualTo(0);
+        var sourceId = session.StepJournal[0].StepId;
+        session.SetStepIgnored(sourceId, true);
+        await Assert.That(session.InvalidStepCount).IsGreaterThan(0);
+        session.SetStepIgnored(sourceId, false);
+        await Assert.That(session.ExportPreview()).IsEqualTo(preview);
+        session.RemoveStep(sourceId);
+        await Assert.That(session.InvalidStepCount).IsGreaterThan(0);
+    });
+
+    [Test]
+    public Task ObjectKeyCellUsesOnlyThePreviouslyRememberedRow() => OnUI(async () =>
+    {
+        var first = new Row("first", "text");
+        var second = new Row("second", "text");
+        var grid = new GridHost { ItemsSource = [first, second], CollectionView = [first, second] };
+        AutomationProperties.SetAutomationId(grid, "Table");
+        foreach (var row in grid.ItemsSource)
+        {
+            var input = new TextBox { Text = "text", DataContext = new Cell(row, new Column("Value", "Value"), row.Value) };
+            var owner = new Border { Child = input, DataContext = row, Height = 30 };
+            AutomationProperties.SetItemStatus(owner, GridRowObjectKey.Get(row));
+            grid.Children.Add(owner);
+        }
+        Arrange(grid);
+        var definition = GridAutomationDefinition.ByAutomationIds("Table", "Table", "Table")
+            .WithColumns(GridColumnDefinition.ObjectKey("RowKey"), GridColumnDefinition.Auto("Value"))
+            .IdentifyRowsBy("RowKey");
+        using var session = CreateSession(grid, definition);
+        var overlay = Attach(session);
+        var target = ((Border)grid.Children[1]).Child!;
+        var selected = Select(session, target);
+        var unbound = overlay.CreateStateAssertionEditorForTesting(selected);
+        Find<ComboBox>(unbound, "RecorderStateExpectedValue").SelectedItem = true;
+        await Assert.That(Find<Button>(unbound, "RecorderStateAdd").IsEnabled).IsFalse();
+        await Assert.That(Find<TextBlock>(unbound, "RecorderStateValidation").Text).Contains("Remember");
+        ((IRecorderCheckpointSessionDetails)session).CaptureCheckpoint(selected, "observedRow");
+        var other = overlay.CreateStateAssertionEditorForTesting(Select(session, ((Border)grid.Children[0]).Child!));
+        await Assert.That(Find<TextBlock>(other, "RecorderStateValidation").Text).Contains("Remember");
+        grid.CollectionView = [second, first];
+        var check = overlay.CreateStateAssertionEditorForTesting(Select(session, target));
+        await Assert.That(Find<TextBlock>(check, "RecorderStateAddress").Text).Contains("observedRow");
+        Find<ComboBox>(check, "RecorderStateExpectedValue").SelectedItem = true;
+        Click(check, "RecorderStateAdd");
+        var preview = session.ExportPreview();
+        await Assert.That(preview.Split("GridRowKeyReader.Capture(").Length - 1).IsEqualTo(1);
+        await Assert.That(preview).Contains("""Page.ReadIsReadOnly(static page => page.Table, gridRow, "Value")""");
+        await Assert.That(preview).DoesNotContain(GridRowObjectKey.Get(second));
+        await Assert.That(preview).DoesNotContain("CaptureFirst");
+        session.RemoveStep(session.StepJournal[0].StepId);
+        await Assert.That(session.StepJournal.Single().CanPersist).IsFalse();
+    });
+
+    [Test]
+    public Task CheckConsumesPointerAndRejectsDuplicateKeyOutsideTheVisibleRows() => OnUI(async () =>
+    {
+        var selected = new StateRow("west", "A", 12);
+        var input = new TextBox { Text = "12", Height = 32, DataContext = new StateCell(selected, new Column("Amount", "Amount"), 12) };
+        var grid = new StateGrid
+        {
+            ItemsSource = [selected],
+            CollectionView = [selected],
+            Children = { new Border { DataContext = selected, Child = input } }
+        };
+        AutomationProperties.SetAutomationId(grid, "Table");
+        var definition = GridAutomationDefinition.ByAutomationIds("Table", "Table", "Table")
+            .WithColumns(GridColumnDefinition.Auto("Area"), GridColumnDefinition.Auto("Code"), GridColumnDefinition.Auto("Amount"))
+            .IdentifyRowsBy("Area", "Code");
+        var window = new Window { Width = 320, Height = 180 };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var pressed = 0;
+            input.AddHandler(InputElement.PointerPressedEvent, (_, _) => ++pressed, handledEventsToo: true);
+            using var session = new RecorderSession(window, new AppAutomationRecorderOptions
+            {
+                ShowOverlay = false, GridAutomation = new GridAutomationCatalog().Add(definition)
+            });
+            session.Start();
+            RecorderCheckTargetSelection? selection = null;
+            session.CheckTargetSelected += (_, args) => selection = args.Selection;
+            session.BeginCheckTargetSelection();
+            window.Content = grid;
+            window.UpdateLayout();
+            var point = input.TranslatePoint(new Point(14, 14), window)!.Value;
+            window.MouseDown(point, MouseButton.Left);
+            window.MouseUp(point, MouseButton.Left);
+            Dispatcher.UIThread.RunJobs();
+            await Assert.That(pressed).IsEqualTo(0);
+            await Assert.That(session.StepCount).IsEqualTo(0);
+            await Assert.That(selection?.StateCheck?.Prototype.GridTargetColumnName).IsEqualTo("Amount");
+            var check = Attach(session).CreateStateAssertionEditorForTesting(selection!);
+            Find<ComboBox>(check, "RecorderStateExpectedValue").SelectedItem = true;
+            Find<ComboBox>(check, "RecorderStateKeySource0").SelectedIndex = 0;
+            Find<ComboBox>(check, "RecorderStateKeySource1").SelectedIndex = 0;
+            Click(check, "RecorderStateAdd");
+            await Assert.That(session.ExportPreview()).Contains("""GridRowSelector.ByCell("Area", "west").AndCell("Code", "A")""");
+            grid.CollectionView = [selected, new StateRow("west", "A", null)];
+            var ambiguous = Select(session, input);
+            await Assert.That(ambiguous.StateCheck).IsNull();
+            await Assert.That(ambiguous.StateCheckError).Contains("matched 2 rows");
+            grid.CollectionView = [selected with { }];
+            await Assert.That(Select(session, input).StateCheck).IsNull();
+            await Assert.That(session.StepCount).IsEqualTo(1);
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
     private sealed class CaptionOnlyColumnHeader : Border;
+    private sealed record StateRow(string Area, string Code, int? Amount);
+    private sealed record StateCell(StateRow Row, Column Column, int? Value);
+
+    private sealed class StateGrid : StackPanel
+    {
+        public IReadOnlyList<StateRow> ItemsSource { get; init; } = [];
+        public IReadOnlyList<StateRow> CollectionView { get; set; } = [];
+    }
 
     private static void Arrange(Control root)
     {

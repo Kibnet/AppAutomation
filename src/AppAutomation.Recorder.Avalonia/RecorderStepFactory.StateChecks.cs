@@ -7,7 +7,7 @@ namespace AppAutomation.Recorder.Avalonia;
 internal sealed partial class RecorderStepFactory
 {
     internal RecordedStep? CreateStateCheckPrototype(RecorderCheckTargetSelection selection,
-        Control hit, out string? error)
+        Control hit, bool singlePath, out string? error)
     {
         error = null;
         var value = selection.ValueSnapshot?.Prototype;
@@ -24,16 +24,59 @@ internal sealed partial class RecorderStepFactory
 
         if (_gridCapture.TryResolveGridHint(hit, out var hint, out var grid))
         {
+            if (!selection.CanCaptureAssertions && !singlePath) return null;
             if (_options.FindGridDefinition(hint) is not { } definition)
             {
                 error = "Register the grid and its logical columns to record a state check.";
                 return null;
             }
-            return ReferenceEquals(hit, grid) && selection.CanCaptureAssertions
-                ? StatePrototype(CreateGridDescriptor(definition, grid)) : null;
+            if (ReferenceEquals(hit, grid))
+                return selection.CanCaptureAssertions ? StatePrototype(CreateGridDescriptor(definition, grid)) : null;
+
+            // Cell state does not depend on the displayed value. In particular, a blank
+            // number may not have a value snapshot. The filtered view determines uniqueness.
+            if (!NativeGridSelectionAccess.TryReadCurrentDataView(grid, out var items))
+            {
+                error = "A cell check requires the current data view to verify its row identity.";
+                return null;
+            }
+            if (!GridCellMetadataExtractor.TryExtract(hit, grid, definition, items, ExtractTextValue,
+                out var metadata, out _, addressOnly: true))
+            {
+                error = "Select a cell whose row and column belong to the current view.";
+                return null;
+            }
+            if (definition.FindColumnBySourceField(metadata.SourceFieldName) is not { } target)
+            {
+                error = "Map the selected cell to its logical data column.";
+                return null;
+            }
+            var result = _gridCapture.CaptureCatalogRow(hit, target.LogicalName, hint, definition,
+                metadata.RowIndex, columnIndex: null, excludeTargetColumnFromIdentity: false,
+                captureItems: items, capturePosition: false);
+            if (result.Capture is null)
+            {
+                error = result.Error;
+                return null;
+            }
+            var conditions = result.Capture.Conditions;
+            if (value?.GridRowConditions is { } known)
+            {
+                if (known.Count != conditions.Count || value.GridTargetColumnName != target.LogicalName
+                    || known.Any(part => !conditions.Any(current => current.ColumnName == part.ColumnName
+                        && current.Value == part.Value && current.IsObjectKey == part.IsObjectKey)))
+                {
+                    error = "The selected cell no longer matches its row and column.";
+                    return null;
+                }
+                conditions = known;
+            }
+            return StatePrototype(CreateGridDescriptor(definition, grid), target.LogicalName, conditions);
         }
 
         if (!selection.CanCaptureAssertions || value?.RepeatedItemKey is not null) return null;
+        if (value?.GridRowConditions is { Count: > 0 } row && value.GridTargetColumnName is { } column)
+            return StatePrototype(value.Control, column, row);
 
         var source = selection.Target;
         var descriptor = value?.Control;
@@ -96,13 +139,14 @@ internal sealed partial class RecorderStepFactory
     }
 
     private static RecordedStep StatePrototype(RecordedControlDescriptor target,
-        string? column = null) =>
+        string? column = null, IReadOnlyList<RecordedGridRowCondition>? row = null) =>
         new(RecordedActionKind.AssertValue, target, StepId: Guid.NewGuid(),
-            BoolValue: true,
+            BoolValue: row is null ? true : null,
             ValueKind: RecorderValueKind.Boolean,
-            ValueAccessorKind: RecorderValueAccessorKind.IsVisible,
+            ValueAccessorKind: row is null ? RecorderValueAccessorKind.IsVisible : RecorderValueAccessorKind.IsReadOnly,
             ComparisonKind: RecorderComparisonKind.Equal, HasExpectedLiteral: true)
         {
-            GridTargetColumnName = column
+            GridTargetColumnName = column,
+            GridRowConditions = row
         };
 }

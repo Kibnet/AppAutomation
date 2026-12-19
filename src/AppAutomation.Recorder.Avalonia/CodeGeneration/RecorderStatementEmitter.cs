@@ -201,7 +201,7 @@ internal static class RecorderStatementEmitter
                 rowVariables,
                 spinnerKeyVariables),
             RecordedActionKind.AssertValue when RecorderStateAssertion.IsState(step) =>
-                GenerateStateAssertion(step, propertyName),
+                GenerateStateAssertion(step, propertyName, rowSelector),
             RecordedActionKind.AssertValue => GenerateAssertionStatement(
                 step,
                 propertyName,
@@ -461,15 +461,18 @@ internal static class RecorderStatementEmitter
         return string.Join(Environment.NewLine, guards.Append(statement).Append(confirmation));
     }
 
-    private static string GenerateStateAssertion(RecordedStep step, string propertyName)
+    private static string GenerateStateAssertion(RecordedStep step, string propertyName, string rowSelector)
     {
-        var arguments = $"static page => page.{propertyName}";
+        var target = $"static page => page.{propertyName}";
+        var cell = RecorderStateAssertion.IsCell(step);
+        var operation = cell ? "IsReadOnly" : "IsVisible";
+        var arguments = cell ? $"{target}, {rowSelector}" : target;
         if (step.GridTargetColumnName is not null)
             arguments += $", {FormatGridTargetColumn(step)}";
         var expected = FormatBoolean(step.BoolValue);
         return step.WaitForValue
-            ? $"Page.WaitUntilIsVisible({arguments}, {expected});"
-            : $"await Assert.That(Page.ReadIsVisible({arguments})).IsEqualTo({expected});";
+            ? $"Page.WaitUntil{operation}({arguments}, {expected});"
+            : $"await Assert.That(Page.Read{operation}({arguments})).IsEqualTo({expected});";
     }
 
     private static string GenerateAssertionStatement(

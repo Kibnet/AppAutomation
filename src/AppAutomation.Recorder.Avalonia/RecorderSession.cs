@@ -813,7 +813,7 @@ internal sealed partial class RecorderSession :
                 context.CopiedValues
                     .Where(option => precedingCopiedValueIds.Contains(option.CopiedValueId))
                     .ToArray(),
-                precedingSteps,
+                context.GraphValidation.RowValueSources,
                 out draft))
         {
             error = "This recorded step does not contain editable data.";
@@ -821,7 +821,7 @@ internal sealed partial class RecorderSession :
         }
 
         if (RecorderStateAssertion.IsState(step))
-            draft = draft! with { StateAddress = DescribeStateAddress(step) };
+            draft = draft! with { StateAddress = DescribeStateAddress(step, context) };
 
         error = string.Empty;
         return true;
@@ -4322,7 +4322,7 @@ internal sealed partial class RecorderSession :
         statePanel ??= _pendingStatePanel;
         CancelTargetSelectionCore(RecorderTargetSelectionMode.Check);
         var selection = ResolveCheckTargetSelection(target, visualCandidates);
-        selection = PrepareStateCheck(selection, target, statePanel);
+        selection = PrepareStateCheck(selection, target, visualCandidates, statePanel);
         if (!selection.CanCaptureAssertions
             && !string.IsNullOrWhiteSpace(selection.ValueDescriptionError))
         {
@@ -6235,7 +6235,7 @@ internal sealed partial class RecorderSession :
         {
             var verb = step.WaitForValue ? "Wait until" : "Assert";
             if (RecorderStateAssertion.IsState(step))
-                return $"{verb} {DescribeStateAddress(step)} · {step.ValueAccessorKind} = {step.BoolValue}";
+                return $"{verb} {DescribeStateAddress(step, context)} · {step.ValueAccessorKind} = {step.BoolValue}";
             var target = $"{step.Control.ProposedPropertyName}.{DescribeValueAccessor(step.ValueAccessorKind)}";
             if (step.ComparisonKind == RecorderComparisonKind.HasValue)
             {

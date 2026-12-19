@@ -9,14 +9,14 @@ internal sealed partial class RecorderOverlay
 {
     private void AddStateCheckMenuItem(MenuFlyout menu, RecorderCheckTargetSelection selection)
     {
-        if (selection.StateCheck is null)
+        if (selection.StateCheck is not { Prototype: var step })
         {
             if (selection.StateCheckError is { Length: > 0 } error)
                 menu.Items.Add(new MenuItem { Header = error, IsEnabled = false });
             return;
         }
 
-        var item = new MenuItem { Header = RecorderStateFields.Label + "…" };
+        var item = new MenuItem { Header = RecorderStateFields.Label(step.ValueAccessorKind) + "…" };
         item.Click += (_, _) =>
         {
             if (_checkButton is null) return;
@@ -35,7 +35,10 @@ internal sealed partial class RecorderOverlay
         var details = _checkpointDetails ?? throw new InvalidOperationException("Recorder checkpoint details are not attached.");
         var check = selection.StateCheck ?? throw new InvalidOperationException("Select a state target first.");
         var step = check.Prototype;
-        var fields = new RecorderStateFields(check.Address, step.BoolValue, step.WaitForValue);
+        var fields = new RecorderStateFields(check.Address, step.ValueAccessorKind,
+            step.BoolValue, step.WaitForValue);
+        var keys = new StackPanel { Spacing = 4 };
+        var row = step.GridRowConditions?.ToArray();
         var validation = new TextBlock
         {
             Name = "RecorderStateValidation",
@@ -47,9 +50,41 @@ internal sealed partial class RecorderOverlay
 
         void Refresh()
         {
-            validation.Text = fields.Expected is null ? "Choose True or False." : null;
+            var missing = step.GridRowAnchorCheckpointId is null
+                ? row?.FirstOrDefault(part => !RecorderValueCaptureAddress.HasBoundKey(part)) : null;
+            validation.Text = missing switch
+            {
+                { IsObjectKey: true } => "Use Remember value on this row in 'Current table row' mode first.",
+                not null => $"Choose a source for '{missing.ColumnName}'. Only use a fixed key if it is stable across runs.",
+                _ => fields.Expected is null ? "Choose True or False." : null
+            };
             validation.IsVisible = validation.Text is not null;
             add.IsEnabled = validation.Text is null;
+        }
+
+        for (var index = 0; index < check.KeySources.Count; index++)
+        {
+            var part = row![index];
+            if (part.IsObjectKey || RecorderValueCaptureAddress.HasBoundKey(part)) continue;
+            var partIndex = index;
+            var sources = new ComboBox
+            {
+                Name = $"RecorderStateKeySource{index}",
+                MinWidth = 220,
+                ItemsSource = check.KeySources[index].Cast<object>().Append($"Fixed key value: “{part.Value}”").ToArray(),
+                SelectedIndex = -1
+            };
+            sources.SelectionChanged += (_, _) =>
+            {
+                row[partIndex] = part with
+                {
+                    ValueReference = (sources.SelectedItem as RecorderGridRowVariableOption)?.Reference,
+                    IsFixedValue = sources.SelectedItem is string
+                };
+                Refresh();
+            };
+            keys.Children.Add(new TextBlock { Text = $"Row key · {part.ColumnName}", TextWrapping = TextWrapping.Wrap });
+            keys.Children.Add(sources);
         }
 
         fields.Changed += Refresh;
@@ -57,7 +92,7 @@ internal sealed partial class RecorderOverlay
         add.Click += (_, _) =>
         {
             if (!add.IsEnabled || fields.Expected is not { } expected) return;
-            var error = details.CaptureStateAssertion(selection, expected, fields.WaitForValue);
+            var error = details.CaptureStateAssertion(selection, expected, fields.WaitForValue, row?.ToArray());
             if (error is null) close();
             else
             {
@@ -73,6 +108,7 @@ internal sealed partial class RecorderOverlay
             Children =
             {
                 fields,
+                new ScrollViewer { Content = keys, MaxHeight = 220, IsVisible = keys.Children.Count > 0 },
                 validation,
                 new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { add, cancel } }
             }

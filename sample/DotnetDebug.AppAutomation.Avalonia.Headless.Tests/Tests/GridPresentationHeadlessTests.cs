@@ -23,17 +23,26 @@ public sealed class GridPresentationHeadlessTests
     public Task StateOfColumns() => VerifyState(page => page.VerifyColumns());
 
     [Test]
+    public Task StateOfCells() => VerifyState(page => page.VerifyCells());
+
+    [Test]
+    public Task StateOfObjectKey() => VerifyState(page => page.VerifyBoundObjectKey(), objectKeys: true);
+
+    [Test]
     public Task StateOfInvalidTargets() => VerifyState(page => page.VerifyInvalidState());
 
     [Test]
-    public async Task StateFromNativeControlsResolvesHiddenTargets()
+    public async Task StateFromNativeControlsDoesNotGuessCellRules()
     {
         using var fixture = Launch(stateMode: "named");
         var page = new GridStatePage(new HeadlessControlResolver(fixture.Window)
-            .WithGridAutomation(GridPresentationFixture.CreateStateCatalog()));
+            .WithGridAutomation(GridPresentationFixture.CreateStateCatalog(false)));
         await Assert.That(page.ReadIsVisible(static p => p.SaveButton)).IsFalse();
         await Assert.That(page.ReadIsVisible(static p => p.OtherTable, "Volume")).IsFalse();
         await Assert.That(page.ReadIsVisible(static p => p.Table, "Volume")).IsTrue();
+        var row = GridRowSelector.ByCell("Area", "east").AndCell("Code", "A");
+        await Assert.That(() => page.ReadIsReadOnly(static p => p.Table, row, "Unit"))
+            .Throws<UiOperationException>().WithMessageContaining("WithStateSource");
     }
 
     [Test]
@@ -64,7 +73,7 @@ public sealed class GridPresentationHeadlessTests
             fixture.Window.UpdateLayout();
         });
         var resolver = new HeadlessControlResolver(fixture.Window)
-            .WithGridAutomation(GridPresentationFixture.CreateStateCatalog());
+            .WithGridAutomation(GridPresentationFixture.CreateStateCatalog(false));
         var page = new GridStatePage(resolver);
         await Assert.That(page.ReadIsVisible(static p => p.Table, "Volume")).IsFalse();
         await Assert.That(page.ReadIsVisible(static p => p.OtherTable)).IsTrue();
@@ -73,11 +82,36 @@ public sealed class GridPresentationHeadlessTests
         await Assert.That(composite.ReadIsVisible(static p => p.Composite)).IsTrue();
     }
 
-    private static async Task VerifyState(Func<GridStatePage, Task> scenario)
+    [Test]
+    public async Task StateFixtureEnforcesRealEditorRules()
     {
         using var fixture = Launch(stateMode: "named");
+        var grid = fixture.Grid;
+        var editable = HeadlessRuntime.Dispatch(() =>
+        {
+            bool Open(string area, string code, string field)
+            {
+                var row = fixture.Rows.Single(item => item.Area == area && item.Code == code);
+                grid.FocusedRowIndex = Array.IndexOf(fixture.Rows, row);
+                grid.FocusedColumn = grid.Columns[field];
+                grid.UpdateLayout();
+                grid.ShowEditor();
+                var active = grid.ActiveEditor is not null;
+                if (active) grid.HideEditor();
+                return active;
+            }
+
+            return (Open("east", "A", "Unit"), Open("east", "B", "Unit"),
+                Open("east", "A", "Volume"), Open("east", "B", "Volume"));
+        });
+        await Assert.That(editable).IsEqualTo((false, true, true, false));
+    }
+
+    private static async Task VerifyState(Func<GridStatePage, Task> scenario, bool objectKeys = false)
+    {
+        using var fixture = Launch(stateMode: objectKeys ? "objects" : "named");
         await scenario(GridStatePage.Create(new HeadlessControlResolver(fixture.Window),
-            GridPresentationFixture.CreateStateCatalog()));
+            GridPresentationFixture.CreateStateCatalog(objectKeys)));
     }
 
     [Test]

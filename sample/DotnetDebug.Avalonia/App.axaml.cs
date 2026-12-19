@@ -93,7 +93,8 @@ public partial class App : Application
             AllowNameLocators = false,
             GridAutomation = Environment.GetEnvironmentVariable(GridPresentationFixture.StateEnvironmentVariable) switch
             {
-                "named" => GridPresentationFixture.CreateStateCatalog(),
+                "named" => GridPresentationFixture.CreateStateCatalog(objectKeys: false),
+                "objects" => GridPresentationFixture.CreateStateCatalog(objectKeys: true),
                 _ => SampleGridAutomation.CreateRecorderCatalog()
             },
             MultiItemControls = SampleMultiItemAutomation.CreateCatalog()
