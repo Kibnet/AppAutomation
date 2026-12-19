@@ -73,7 +73,7 @@ public sealed class DatePickerControlAdapter : IUiControlAdapter
     {
         ArgumentNullException.ThrowIfNull(requestedType);
         ArgumentNullException.ThrowIfNull(definition);
-        return requestedType == typeof(IDateTimePickerControl)
+        return (requestedType == typeof(IDateTimePickerControl) || requestedType == typeof(UiStateProbe))
             && definition.ControlType == UiControlType.DateTimePicker
             && string.Equals(definition.PropertyName, _propertyName, StringComparison.Ordinal);
     }
@@ -81,6 +81,8 @@ public sealed class DatePickerControlAdapter : IUiControlAdapter
     public object Resolve(Type requestedType, UiControlDefinition definition, IUiControlResolver innerResolver)
     {
         ArgumentNullException.ThrowIfNull(innerResolver);
+        if (requestedType == typeof(UiStateProbe))
+            return innerResolver.ResolveStateRoot(definition, _parts.RootLocator, _parts.LocatorKind, _parts.FallbackToName);
         return new CompositeDatePickerControl(definition.LocatorValue, _propertyName, _parts, innerResolver);
     }
 

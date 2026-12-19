@@ -112,7 +112,7 @@ public sealed class ColorPickerControlAdapter : IUiControlAdapter
     {
         ArgumentNullException.ThrowIfNull(requestedType);
         ArgumentNullException.ThrowIfNull(definition);
-        return requestedType == typeof(IColorPickerControl)
+        return (requestedType == typeof(IColorPickerControl) || requestedType == typeof(UiStateProbe))
             && definition.ControlType == UiControlType.ColorPicker
             && string.Equals(definition.PropertyName, _propertyName, StringComparison.Ordinal);
     }
@@ -120,6 +120,8 @@ public sealed class ColorPickerControlAdapter : IUiControlAdapter
     public object Resolve(Type requestedType, UiControlDefinition definition, IUiControlResolver innerResolver)
     {
         ArgumentNullException.ThrowIfNull(innerResolver);
+        if (requestedType == typeof(UiStateProbe))
+            return innerResolver.ResolveStateRoot(definition, _parts.RootLocator, _parts.LocatorKind, _parts.FallbackToName);
         return new CompositeColorPickerControl(
             definition.LocatorValue,
             _propertyName,

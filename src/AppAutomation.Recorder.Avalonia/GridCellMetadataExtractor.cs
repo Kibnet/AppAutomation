@@ -38,7 +38,8 @@ internal static class GridCellMetadataExtractor
         IReadOnlyList<object?> items,
         Func<Control, string?> displayTextReader,
         out RecorderGridCellMetadata metadata,
-        out string error)
+        out string error,
+        bool addressOnly = false)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(gridRoot);
@@ -46,8 +47,10 @@ internal static class GridCellMetadataExtractor
         ArgumentNullException.ThrowIfNull(displayTextReader);
 
         var context = definition?.CellContext ?? GridCellContextDefinition.Default;
-        var referenceOnly = definition?.Columns.Any(static column => column.IsObjectKey) == true;
-        if (referenceOnly)
+        // For address-only capture the caller already supplies the current data view.
+        // An equal object from a stale row cannot identify a row in that view.
+        var referenceOnly = addressOnly || definition?.Columns.Any(static column => column.IsObjectKey) == true;
+        if (!addressOnly && referenceOnly)
         {
             if (!NativeGridSelectionAccess.TryReadCurrentView(gridRoot, out var currentView))
             {
@@ -96,7 +99,7 @@ internal static class GridCellMetadataExtractor
                 AddDistinct(fields, fieldText.Trim());
             }
 
-            if (TryReadPath(dataContext, context.ValuePath, out var rawValue))
+            if (!addressOnly && TryReadPath(dataContext, context.ValuePath, out var rawValue))
             {
                 rawValues.Add(rawValue);
             }
@@ -190,6 +193,13 @@ internal static class GridCellMetadataExtractor
         var editorRoot = cellOwnerIndex > 0
             ? visualPath[cellOwnerIndex - 1]
             : cellOwner;
+        if (addressOnly)
+        {
+            metadata = new(selectedRow.Row, selectedRow.RowIndex, sourceField, null, null,
+                selectedRow.Owner, cellOwner, editorRoot, inspected);
+            error = string.Empty;
+            return true;
+        }
         var rowValuePath = column?.ReadsDisplayedText == true
             ? column.SourceFieldName
             : column?.DisplayValuePath ?? column?.SourceFieldName ?? sourceField;
@@ -317,7 +327,7 @@ internal static class GridCellMetadataExtractor
                 continue;
             }
 
-            var sourceField = ReadColumnSourceField(column);
+            var sourceField = GridPropertyValueReader.ReadColumnSourceField(column);
             var logicalName = !string.IsNullOrWhiteSpace(sourceField) ? sourceField : ReadColumnCaption(column);
             if (string.IsNullOrWhiteSpace(logicalName))
             {
@@ -577,31 +587,6 @@ internal static class GridCellMetadataExtractor
                 AutomationProperties.GetName(control),
             _ => header.ToString()
         };
-    }
-
-    private static string ReadColumnSourceField(object column)
-    {
-        if (TryReadProperty(column, "FieldName", out var fieldValue)
-            && fieldValue is string field && !string.IsNullOrWhiteSpace(field)) return field.Trim();
-        if (TryReadProperty(column, "SortMemberPath", out var sortMemberPathValue)
-            && sortMemberPathValue is string sortMemberPath
-            && !string.IsNullOrWhiteSpace(sortMemberPath))
-        {
-            return sortMemberPath.Trim();
-        }
-
-        if (TryReadProperty(column, "Binding", out var binding)
-            && binding is not null
-            && TryReadProperty(binding, "Path", out var pathValue))
-        {
-            var bindingPath = pathValue?.ToString();
-            if (!string.IsNullOrWhiteSpace(bindingPath))
-            {
-                return bindingPath.Trim();
-            }
-        }
-
-        return string.Empty;
     }
 
     private static GridCellEditorKind? InferNativeEditorKind(object column)

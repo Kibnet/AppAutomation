@@ -22,6 +22,7 @@ internal sealed partial class RecorderGridCaptureResolver
 
     private readonly AppAutomationRecorderOptions _options;
     private readonly RecorderSelectorResolver _selectorResolver;
+    private readonly HashSet<(UiLocatorKind Kind, string Value)> _gridLocators;
     private readonly RecorderCaptureControlReader _controlReader;
     private readonly Func<Control?>? _validationRootProvider;
 
@@ -32,15 +33,16 @@ internal sealed partial class RecorderGridCaptureResolver
         _options = options;
         _selectorResolver = selectorResolver;
         _controlReader = controlReader;
+        _gridLocators = options.GridAutomation.Select(grid => (grid.CaptureLocatorKind, grid.CaptureLocatorValue)).ToHashSet();
         _validationRootProvider = validationRootProvider;
     }
 
     internal bool IsConfiguredGridRoot(Control source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        return _options.GridAutomation.Any(definition =>
-            TryGetLocator(source, definition.CaptureLocatorKind, out var locatorValue)
-            && string.Equals(definition.CaptureLocatorValue, locatorValue, StringComparison.Ordinal));
+        return _gridLocators.Count > 0
+            && (TryGetLocator(source, UiLocatorKind.AutomationId, out var id) && _gridLocators.Contains((UiLocatorKind.AutomationId, id))
+                || TryGetLocator(source, UiLocatorKind.Name, out var name) && _gridLocators.Contains((UiLocatorKind.Name, name)));
     }
 
     internal IReadOnlyList<Control> ReadMaterializedGridCellControls(Control source) =>
@@ -1110,23 +1112,23 @@ internal sealed partial class RecorderGridCaptureResolver
         int rowIndex,
         int? columnIndex,
         bool excludeTargetColumnFromIdentity,
-        IReadOnlyList<object?>? captureItems = null)
+        IReadOnlyList<object?>? captureItems = null,
+        bool capturePosition = true)
     {
-        var items = captureItems;
-        if (!_controlReader.TryFindControl(hint.SourceLocatorValue, hint.SourceLocatorKind, out var gridSource)
-            || items is null && !TryReadItemsSource(gridSource, out items))
-        {
-            return new RecorderGridRowCaptureResult(null,
-                $"Grid '{definition.PagePropertyName}' does not expose the configured ItemsSource for stable row capture.");
-        }
+        if (!_controlReader.TryFindControl(hint.SourceLocatorValue, hint.SourceLocatorKind, out var gridSource))
+            return new(null, $"Grid '{definition.PagePropertyName}' was not found for stable row capture.");
 
         var usesObjectIdentity = definition.Columns.Any(static column => column.IsObjectKey);
-        if (usesObjectIdentity)
+        // A caller that resolved the row from a view must use that same snapshot for its index and identity.
+        var items = captureItems;
+        if (items is null && usesObjectIdentity)
         {
             if (!NativeGridSelectionAccess.TryReadCurrentView(gridSource, out var currentView))
-                return new RecorderGridRowCaptureResult(null, $"Grid '{definition.PagePropertyName}' requires an authoritative current view for object-key recording.");
+                return new(null, $"Grid '{definition.PagePropertyName}' requires an authoritative current view for object-key recording.");
             items = currentView;
         }
+        if (items is null && !TryReadItemsSource(gridSource, out items))
+            return new(null, $"Grid '{definition.PagePropertyName}' does not expose the configured ItemsSource for stable row capture.");
 
         if (rowIndex < 0 || rowIndex >= items.Count || items[rowIndex] is not { } item)
         {
@@ -1217,11 +1219,9 @@ internal sealed partial class RecorderGridCaptureResolver
                 + "Add another column to IdentifyRowsBy(...).");
         }
 
-        var capturedViewPosition = TryResolveCurrentGridViewPosition(
-            gridSource,
-            definition,
-            items,
-            item);
+        var capturedViewPosition = capturePosition
+            ? TryResolveCurrentGridViewPosition(gridSource, definition, items, item)
+            : null;
         var conditions = effectiveIdentityColumns
             .Select((columnName, index) => new RecordedGridRowCondition(columnName, identityValues[index])
             {

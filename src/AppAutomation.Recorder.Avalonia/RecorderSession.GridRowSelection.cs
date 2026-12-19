@@ -94,6 +94,8 @@ internal sealed partial class RecorderSession
     private static RecordedStep LinkGridRowAnchors(RecordedStep step, IEnumerable<RecordedStep> precedingSteps,
         Guid? invalidated = null)
     {
+        // A state check must keep its original reference even if its source is edited or removed.
+        if (RecorderStateAssertion.IsCell(step)) return step;
         if (invalidated.HasValue && step.GridRowAnchorCheckpointId == invalidated)
             step = step with { GridRowAnchorCheckpointId = null };
         step = LinkTableRowCheckpoint(step, precedingSteps);

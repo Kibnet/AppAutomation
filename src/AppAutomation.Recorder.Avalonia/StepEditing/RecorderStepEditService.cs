@@ -19,14 +19,14 @@ internal static class RecorderStepEditService
         IReadOnlyList<RecorderCheckpointOption> checkpoints,
         IReadOnlyList<RecorderGeneratedValueOption> generatedValues,
         IReadOnlyList<RecorderCopiedValueOption> copiedValues,
-        IReadOnlyList<RecordedStep> precedingSteps,
+        IReadOnlyDictionary<RecorderGridRowValueReference, RecordedStep> rowValueSources,
         out RecorderStepEditDraft? draft)
     {
         ArgumentNullException.ThrowIfNull(step);
         ArgumentNullException.ThrowIfNull(checkpoints);
         ArgumentNullException.ThrowIfNull(generatedValues);
         ArgumentNullException.ThrowIfNull(copiedValues);
-        ArgumentNullException.ThrowIfNull(precedingSteps);
+        ArgumentNullException.ThrowIfNull(rowValueSources);
 
         if (!TryResolveEditKind(step, out var editKind))
         {
@@ -49,55 +49,8 @@ internal static class RecorderStepEditService
             ? checkpoints.Where(option => option.ValueKind == valueKind).ToArray()
             : Array.Empty<RecorderCheckpointOption>();
         var compatibleGeneratedValues = generatedValues.Where(option => option.CanCompareTo(step.ValueKind)).ToArray();
-        var isKeyCheckpoint = step.ActionKind == RecordedActionKind.CaptureCheckpoint
-            && step.GridRowConditions is { Count: > 0 } identity
-            && identity.Any(condition => string.Equals(
-                condition.ColumnName,
-                step.GridTargetColumnName,
-                StringComparison.Ordinal));
-        bool CanOfferAsRowValue(
-            RecorderGridRowValueReference reference,
-            RecordedGridRowCondition condition)
-        {
-            if (!isKeyCheckpoint)
-            {
-                return true;
-            }
-
-            var source = precedingSteps.FirstOrDefault(candidate => reference.Kind switch
-            {
-                RecorderGridRowValueSourceKind.Checkpoint => candidate.CheckpointId == reference.ValueId,
-                RecorderGridRowValueSourceKind.GeneratedValue =>
-                    candidate.DefinesGeneratedValue && candidate.GeneratedValueId == reference.ValueId,
-                RecorderGridRowValueSourceKind.CopiedValue => candidate.CopiedValueId == reference.ValueId,
-                _ => false
-            });
-            return source is not null
-                && RecorderGridRowValuePolicy.Validate(source, condition)
-                    == RecorderGridRowValueSourceStatus.Valid;
-        }
-
-        var rowVariableCandidates = checkpoints
-            .Where(static option => option.ValueKind is RecorderValueKind.Text or RecorderValueKind.GridCellText)
-            .Select(static option => new RecorderGridRowVariableOption(
-                $"{option.VariableName} (checkpoint · {option.ControlName})",
-                new RecorderGridRowValueReference(RecorderGridRowValueSourceKind.Checkpoint, option.CheckpointId)))
-            .Concat(generatedValues.Where(static option => option.Kind != RecorderGeneratedValueKind.Number)
-                .Select(static option => new RecorderGridRowVariableOption(
-                $"{option.VariableName} (generated)",
-                new RecorderGridRowValueReference(RecorderGridRowValueSourceKind.GeneratedValue, option.GeneratedValueId))))
-            .Concat(copiedValues
-                .Where(static option => option.ValueKind is RecorderValueKind.Text or RecorderValueKind.GridCellText)
-                .Select(static option => new RecorderGridRowVariableOption(
-                    $"{option.VariableName} (copied · {option.ControlName})",
-                    new RecorderGridRowValueReference(RecorderGridRowValueSourceKind.CopiedValue, option.CopiedValueId))))
-            .ToArray();
-        IReadOnlyList<IReadOnlyList<RecorderGridRowVariableOption>> rowVariablesByCondition =
-            step.GridRowConditions?.Select(condition =>
-                (IReadOnlyList<RecorderGridRowVariableOption>)rowVariableCandidates
-                    .Where(option => CanOfferAsRowValue(option.Reference, condition))
-                    .ToArray()).ToArray()
-            ?? [];
+        IReadOnlyList<IReadOnlyList<RecorderGridRowVariableOption>> rowVariablesByCondition = RecorderStateAssertion.IsCell(step)
+            ? [] : GetGridRowVariables(step, checkpoints, generatedValues, copiedValues, rowValueSources);
         var supportsCalculatedExpectedValue = step.ActionKind == RecordedActionKind.AssertValue
             && step.ValueKind is { } numericValueKind
             && step.ValueAccessorKind is { } numericAccessorKind
@@ -163,6 +116,55 @@ internal static class RecorderStepEditService
         return true;
     }
 
+    internal static IReadOnlyList<IReadOnlyList<RecorderGridRowVariableOption>> GetGridRowVariables(
+        RecordedStep step,
+        IReadOnlyList<RecorderCheckpointOption> checkpoints,
+        IReadOnlyList<RecorderGeneratedValueOption> generatedValues,
+        IReadOnlyList<RecorderCopiedValueOption> copiedValues,
+        IReadOnlyDictionary<RecorderGridRowValueReference, RecordedStep> rowValueSources)
+    {
+        if (step.GridRowConditions is not { Count: > 0 } conditions) return [];
+        var isCell = RecorderStateAssertion.IsCell(step);
+        var isKeyCheckpoint = step.ActionKind == RecordedActionKind.CaptureCheckpoint
+            && conditions.Any(condition => string.Equals(
+                condition.ColumnName,
+                step.GridTargetColumnName,
+                StringComparison.Ordinal));
+        bool CanOfferAsRowValue(
+            RecorderGridRowValueReference reference,
+            RecordedGridRowCondition condition)
+        {
+            if (!isKeyCheckpoint && !isCell)
+            {
+                return true;
+            }
+
+            return rowValueSources.TryGetValue(reference, out var source)
+                && (isCell ? RecorderStateAssertion.MatchesValue(source, condition)
+                    : RecorderGridRowValuePolicy.Validate(source, condition) == RecorderGridRowValueSourceStatus.Valid);
+        }
+
+        var rowVariableCandidates = checkpoints
+            .Where(static option => option.ValueKind is RecorderValueKind.Text or RecorderValueKind.GridCellText)
+            .Select(static option => new RecorderGridRowVariableOption(
+                $"{option.VariableName} (checkpoint · {option.ControlName})",
+                new RecorderGridRowValueReference(RecorderGridRowValueSourceKind.Checkpoint, option.CheckpointId)))
+            .Concat(generatedValues.Where(static option => option.Kind != RecorderGeneratedValueKind.Number)
+                .Select(static option => new RecorderGridRowVariableOption(
+                $"{option.VariableName} (generated)",
+                new RecorderGridRowValueReference(RecorderGridRowValueSourceKind.GeneratedValue, option.GeneratedValueId))))
+            .Concat(copiedValues
+                .Where(static option => option.ValueKind is RecorderValueKind.Text or RecorderValueKind.GridCellText)
+                .Select(static option => new RecorderGridRowVariableOption(
+                    $"{option.VariableName} (copied · {option.ControlName})",
+                    new RecorderGridRowValueReference(RecorderGridRowValueSourceKind.CopiedValue, option.CopiedValueId))))
+            .ToArray();
+        return conditions.Select(condition =>
+                (IReadOnlyList<RecorderGridRowVariableOption>)rowVariableCandidates
+                    .Where(option => CanOfferAsRowValue(option.Reference, condition))
+                    .ToArray()).ToArray();
+    }
+
     public static IReadOnlyList<RecorderExpectedValueSourceKind> GetExpectedSources(
         RecorderStepEditDraft draft,
         RecorderComparisonKind comparison)
@@ -213,6 +215,20 @@ internal static class RecorderStepEditService
             candidate = null;
             error = "The recorded step changed after the editor was opened.";
             return false;
+        }
+
+        if (RecorderStateAssertion.IsState(source))
+        {
+            if (draft.RetargetPrototype is not null || source.GridTargetColumnName != draft.GridTargetColumnName
+                || !(source.GridRowConditions ?? []).SequenceEqual(draft.GridRowConditions ?? []))
+            {
+                candidate = null;
+                error = "A state check keeps its original target. Record a new check to change it.";
+                return false;
+            }
+            candidate = source with { BoolValue = draft.BoolValue, WaitForValue = draft.WaitForValue };
+            error = RecorderStateAssertion.ValidateShape(candidate) ?? string.Empty;
+            return error.Length == 0;
         }
 
         var target = ApplyRetarget(source, draft.RetargetPrototype);

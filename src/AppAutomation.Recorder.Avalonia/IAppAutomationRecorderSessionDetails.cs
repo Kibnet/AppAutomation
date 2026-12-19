@@ -82,6 +82,9 @@ internal interface IRecorderCheckpointSessionDetails
 
     void CaptureReadOnlyAssertion(RecorderCheckTargetSelection selection);
 
+    string? CaptureStateAssertion(RecorderCheckTargetSelection selection, bool expected, bool waitForValue,
+        IReadOnlyList<RecordedGridRowCondition>? row);
+
     void CaptureCurrentValueAssertion(RecorderCheckTargetSelection selection);
 
     void CaptureCalculatedAssertion(
@@ -157,7 +160,17 @@ internal sealed record RecorderCheckTargetSelection(
     bool CanCaptureAssertions = true)
 {
     public RecorderSemanticValueDescription? ValueDescription => ValueSnapshot?.Description;
+
+    public RecorderStateCheck? StateCheck { get; init; }
+
+    public string? StateCheckError { get; init; }
 }
+
+internal sealed record RecorderStateCheck(
+    RecordedStep Prototype,
+    string Address,
+    IReadOnlyList<IReadOnlyList<RecorderGridRowVariableOption>> KeySources,
+    long Revision);
 
 internal sealed class RecorderCheckTargetSelectedEventArgs(RecorderCheckTargetSelection selection) : EventArgs
 {

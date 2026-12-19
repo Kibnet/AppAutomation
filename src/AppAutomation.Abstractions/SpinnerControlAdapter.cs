@@ -56,7 +56,7 @@ public sealed class SpinnerTextBoxControlAdapter : IUiControlAdapter
         ArgumentNullException.ThrowIfNull(requestedType);
         ArgumentNullException.ThrowIfNull(definition);
 
-        return requestedType.IsAssignableFrom(typeof(ISpinnerControl))
+        return (requestedType.IsAssignableFrom(typeof(ISpinnerControl)) || requestedType == typeof(UiStateProbe))
             && definition.ControlType == UiControlType.Spinner
             && string.Equals(definition.PropertyName, _propertyName, StringComparison.Ordinal);
     }
@@ -67,6 +67,8 @@ public sealed class SpinnerTextBoxControlAdapter : IUiControlAdapter
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(innerResolver);
 
+        if (requestedType == typeof(UiStateProbe))
+            return innerResolver.ResolveStateRoot(definition, _targetLocatorValue, _targetLocatorKind, _fallbackToName, UiControlType.TextBox);
         var textBox = innerResolver.Resolve<ITextBoxControl>(new UiControlDefinition(
             definition.PropertyName,
             UiControlType.TextBox,

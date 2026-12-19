@@ -209,6 +209,9 @@ public sealed partial class HeadlessControlResolver : IUiControlResolver, IUiArt
     {
         ArgumentNullException.ThrowIfNull(definition);
 
+        if (typeof(TControl) == typeof(UiStateProbe))
+            return (TControl)(object)CreateStateProbe(definition);
+
         if (definition.TimePickerIntent is not null)
         {
             return ResolveConfiguredTimePicker<TControl>(definition);
@@ -680,10 +683,12 @@ public sealed partial class HeadlessControlResolver : IUiControlResolver, IUiArt
         }
     }
 
-    private static bool IsVisualGridRow(AutomationElement candidate, string rowPrefix)
+    private static bool IsVisualGridRow(AutomationElement candidate, string rowPrefix) =>
+        IsVisualGridRow(candidate.AutomationId, rowPrefix);
+
+    private static bool IsVisualGridRow(string? automationId, string rowPrefix)
     {
-        var automationId = candidate.AutomationId;
-        return automationId.StartsWith(rowPrefix, StringComparison.Ordinal)
+        return automationId?.StartsWith(rowPrefix, StringComparison.Ordinal) == true
             && !automationId.Contains("_Cell", StringComparison.Ordinal)
             && ParseVisualGridIndex(automationId, "_Row") != int.MaxValue;
     }

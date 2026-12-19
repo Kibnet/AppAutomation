@@ -92,6 +92,8 @@ internal sealed record RecorderStepEditDraft(
 
     public bool WaitForValue { get; init; }
 
+    public string? StateAddress { get; init; }
+
     public GridHeaderSelector? GridHeader { get; init; }
 
     public TextValueTransform? TextTransform { get; init; }

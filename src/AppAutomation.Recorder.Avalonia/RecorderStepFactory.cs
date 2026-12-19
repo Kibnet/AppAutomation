@@ -2449,7 +2449,7 @@ internal sealed partial class RecorderStepFactory
             candidate.ValueKind,
             $"{candidate.Control.ProposedPropertyName}Checkpoint",
             FormatLiteralText(candidate));
-        snapshot = new RecorderSemanticValueSnapshot(prototypeResult.Step, description);
+        snapshot = new RecorderSemanticValueSnapshot(prototypeResult.Step, description, candidate.UnmappedGridColumn);
         error = string.Empty;
         return true;
     }
@@ -3684,7 +3684,7 @@ internal sealed partial class RecorderStepFactory
         {
             error = capabilities.RequiresConcreteTarget
                 ? $"Control '{source.GetType().Name}' requires a concrete value target before value checks are available."
-                : $"Control '{source.GetType().Name}' supports Exists and Enabled checks but does not expose a semantic value.";
+                : $"Control '{source.GetType().Name}' does not expose a semantic value.";
             return false;
         }
 

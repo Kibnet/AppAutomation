@@ -85,6 +85,7 @@ internal sealed partial class RecorderSession :
     private SpatialCaptureTarget? _lastSpatialCaptureTarget;
     private RecorderTargetSelectionMode _targetSelectionMode;
     private Control? _pendingTargetSelectionControl;
+    private Panel? _pendingStatePanel;
     private IReadOnlyList<Control> _pendingTargetSelectionCandidates = Array.Empty<Control>();
     private Guid? _requestedGeneratedValueId;
     private RecorderGeneratedValueKind _requestedGeneratedValueKind;
@@ -812,12 +813,15 @@ internal sealed partial class RecorderSession :
                 context.CopiedValues
                     .Where(option => precedingCopiedValueIds.Contains(option.CopiedValueId))
                     .ToArray(),
-                precedingSteps,
+                context.GraphValidation.RowValueSources,
                 out draft))
         {
             error = "This recorded step does not contain editable data.";
             return false;
         }
+
+        if (RecorderStateAssertion.IsState(step))
+            draft = draft! with { StateAddress = DescribeStateAddress(step, context) };
 
         error = string.Empty;
         return true;
@@ -1876,6 +1880,8 @@ internal sealed partial class RecorderSession :
         if (_targetSelectionMode != RecorderTargetSelectionMode.None)
         {
             var positionRoot = GetPointerPositionRoot(source);
+            if (source is GridCheckShield shield)
+                source = positionRoot = shield.Grid;
             _pendingTargetSelectionCandidates = ResolveCheckTargetCandidates(
                 source,
                 positionRoot,
@@ -3514,7 +3520,7 @@ internal sealed partial class RecorderSession :
             return false;
         }
 
-        CompleteCheckTargetSelection(ResolveCheckTargetOwner(source));
+        CompleteCheckTargetSelection(ResolveCheckTargetOwner(source), statePanel: source as Panel);
         return true;
     }
 
@@ -4310,10 +4316,13 @@ internal sealed partial class RecorderSession :
 
     private void CompleteCheckTargetSelection(
         Control target,
-        IReadOnlyList<Control>? visualCandidates = null)
+        IReadOnlyList<Control>? visualCandidates = null,
+        Panel? statePanel = null)
     {
+        statePanel ??= _pendingStatePanel;
         CancelTargetSelectionCore(RecorderTargetSelectionMode.Check);
         var selection = ResolveCheckTargetSelection(target, visualCandidates);
+        selection = PrepareStateCheck(selection, target, visualCandidates, statePanel);
         if (!selection.CanCaptureAssertions
             && !string.IsNullOrWhiteSpace(selection.ValueDescriptionError))
         {
@@ -4404,6 +4413,8 @@ internal sealed partial class RecorderSession :
 
         CancelTargetSelectionCore();
         _targetSelectionMode = mode;
+        if (mode == RecorderTargetSelectionMode.Check)
+            ProtectCheckGrids();
         return true;
     }
 
@@ -4421,7 +4432,9 @@ internal sealed partial class RecorderSession :
             _requestedGeneratedNumberOptions = null;
         }
 
+        ReleaseCheckGrids();
         _pendingTargetSelectionControl = null;
+        _pendingStatePanel = null;
         _pendingTargetSelectionCandidates = Array.Empty<Control>();
         _targetSelectionMode = RecorderTargetSelectionMode.None;
     }
@@ -4581,6 +4594,8 @@ internal sealed partial class RecorderSession :
         var selectedPaths = leafCandidates.Length > 0
             ? leafCandidates
             : spatialCandidates.Take(1).ToArray();
+        if (IsCheckTargetSelectionActive)
+            _pendingStatePanel = selectedPaths is [Panel panel] ? panel : null;
         if (selectedPaths.Length == 0)
         {
             return [];
@@ -4674,6 +4689,13 @@ internal sealed partial class RecorderSession :
         while (queue.Count > 0)
         {
             var current = queue.Dequeue();
+            // A tab owns its content, but its IsSelected value belongs to the header.
+            if (IsCheckTargetSelectionActive && current is TabItem { Content: Control content }
+                && IsAncestorOrSelf(content, source))
+            {
+                continue;
+            }
+
             if (!visited.Add(current))
             {
                 continue;
@@ -4791,7 +4813,7 @@ internal sealed partial class RecorderSession :
         var recordedStep = LinkGridRowAnchors(
             RevalidateStep(result.Step, source, useCapturedSelectorValidation), precedingSteps);
         LogRecordedStepDiagnostics(captureAction, source, recordedStep);
-        if (!recordedStep.CanPersist && !_options.Validation.CaptureInvalidSteps)
+        if (!recordedStep.CanPersist && (RecorderStateAssertion.IsState(recordedStep) || !_options.Validation.CaptureInvalidSteps))
         {
             var tentativeSteps = precedingSteps
                 .Where(static step => !step.IsIgnored)
@@ -4935,7 +4957,8 @@ internal sealed partial class RecorderSession :
 
     private void RemovePointerLinkedGridSelection(RecordedStep recordedStep)
     {
-        if (string.IsNullOrWhiteSpace(recordedStep.GridTargetColumnName)
+        if (RecorderStateAssertion.IsState(recordedStep)
+            || string.IsNullOrWhiteSpace(recordedStep.GridTargetColumnName)
             || !_pointerGestures.TryConsumeLinkedGridRowSelection(out var selectionStepId))
         {
             return;
@@ -6211,6 +6234,8 @@ internal sealed partial class RecorderSession :
         if (step.ActionKind == RecordedActionKind.AssertValue)
         {
             var verb = step.WaitForValue ? "Wait until" : "Assert";
+            if (RecorderStateAssertion.IsState(step))
+                return $"{verb} {DescribeStateAddress(step, context)} · {step.ValueAccessorKind} = {step.BoolValue}";
             var target = $"{step.Control.ProposedPropertyName}.{DescribeValueAccessor(step.ValueAccessorKind)}";
             if (step.ComparisonKind == RecorderComparisonKind.HasValue)
             {

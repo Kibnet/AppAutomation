@@ -3,6 +3,7 @@ using AppAutomation.FlaUI.Automation;
 using AppAutomation.FlaUI.Input;
 using AppAutomation.FlaUI.Session;
 using AppAutomation.Session.Contracts;
+using DotnetDebug.AppAutomation.Authoring.Pages;
 using DotnetDebug.AppAutomation.FlaUI.Tests.Infrastructure;
 using DotnetDebug.AppAutomation.TestHost;
 using DotnetDebug.Avalonia;
@@ -16,6 +17,47 @@ namespace DotnetDebug.AppAutomation.FlaUI.Tests.Tests.UIAutomationTests;
 [NotInParallel("DesktopUi")]
 public sealed class GridPresentationFlaUiTests
 {
+    [Test]
+    public Task StateOfElements() => VerifyState(page => page.VerifyElements());
+
+    [Test]
+    public Task StateOfColumns() => VerifyState(page => page.VerifyColumns());
+
+    [Test]
+    public Task StateOfCells() => VerifyState(page => page.VerifyCells());
+
+    [Test]
+    public Task StateOfObjectKey() => VerifyState(page => page.VerifyBoundObjectKey(), objectKeys: true);
+
+    [Test]
+    public Task StateOfInvalidTargets() => VerifyState(page => page.VerifyInvalidState());
+
+    [Test]
+    public async Task StateFromNativeControlsDoesNotGuessMissingPeersOrCellRules()
+    {
+        DesktopUiAvailabilityGuard.SkipIfUnavailable();
+        using var session = Launch("en-US", stateMode: "named");
+        var page = new GridStatePage(new FlaUiControlResolver(session.MainWindow, session.ConditionFactory)
+            .WithGridAutomation(GridPresentationFixture.CreateStateCatalog(false)));
+        page.WaitUntilIsVisible(static p => p.Editor, true);
+        await Assert.That(() => page.ReadIsVisible(static p => p.SaveButton)).Throws<UiOperationException>();
+        await Assert.That(() => page.ReadIsVisible(static p => p.OtherTable, "Volume"))
+            .Throws<UiOperationException>().WithMessageContaining("WithStateSource");
+        var row = GridRowSelector.ByCell("Area", "east").AndCell("Code", "A");
+        await Assert.That(() => page.ReadIsReadOnly(static p => p.Table, row, "Unit"))
+            .Throws<UiOperationException>().WithMessageContaining("WithStateSource");
+    }
+
+    private static async Task VerifyState(Func<GridStatePage, Task> scenario, bool objectKeys = false)
+    {
+        DesktopUiAvailabilityGuard.SkipIfUnavailable();
+        using var session = Launch("en-US", stateMode: objectKeys ? "objects" : "named");
+        var page = GridStatePage.Create(new FlaUiControlResolver(session.MainWindow, session.ConditionFactory),
+            GridPresentationFixture.CreateStateCatalog(objectKeys));
+        page.WaitUntilIsVisible(static p => p.Editor, true);
+        await scenario(page);
+    }
+
     [Test]
     [Arguments("ru-RU", "12,3 kg/hour")]
     [Arguments("en-US", "12.3 kg/hour")]
@@ -104,7 +146,7 @@ public sealed class GridPresentationFlaUiTests
         }
     }
 
-    private static DesktopAppSession Launch(string culture, string? groupHeaders = null)
+    private static DesktopAppSession Launch(string culture, string? groupHeaders = null, string? stateMode = null)
     {
         var defaults = DotnetDebugAppLaunchHost.CreateDesktopLaunchOptions(buildBeforeLaunch: false);
         var session = DesktopAppSession.Launch(new DesktopAppLaunchOptions
@@ -117,7 +159,8 @@ public sealed class GridPresentationFlaUiTests
             {
                 ["APPAUTOMATION_NATIVE_GRID_RUNTIME_FIXTURE"] = "presentation",
                 ["APPAUTOMATION_NATIVE_GRID_CULTURE"] = culture,
-                [GridPresentationFixture.GroupHeadersEnvironmentVariable] = groupHeaders
+                [GridPresentationFixture.GroupHeadersEnvironmentVariable] = groupHeaders,
+                [GridPresentationFixture.StateEnvironmentVariable] = stateMode
             }
         });
         try

@@ -5,6 +5,7 @@ using AppAutomation.Avalonia.Headless.Session;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
+using DotnetDebug.AppAutomation.Authoring.Pages;
 using DotnetDebug.AppAutomation.TestHost;
 using DotnetDebug.Avalonia;
 using TUnit.Assertions;
@@ -15,6 +16,104 @@ namespace DotnetDebug.AppAutomation.Avalonia.Headless.Tests.Tests.UIAutomationTe
 [NotInParallel("DesktopUi")]
 public sealed class GridPresentationHeadlessTests
 {
+    [Test]
+    public Task StateOfElements() => VerifyState(page => page.VerifyElements());
+
+    [Test]
+    public Task StateOfColumns() => VerifyState(page => page.VerifyColumns());
+
+    [Test]
+    public Task StateOfCells() => VerifyState(page => page.VerifyCells());
+
+    [Test]
+    public Task StateOfObjectKey() => VerifyState(page => page.VerifyBoundObjectKey(), objectKeys: true);
+
+    [Test]
+    public Task StateOfInvalidTargets() => VerifyState(page => page.VerifyInvalidState());
+
+    [Test]
+    public async Task StateFromNativeControlsDoesNotGuessCellRules()
+    {
+        using var fixture = Launch(stateMode: "named");
+        var page = new GridStatePage(new HeadlessControlResolver(fixture.Window)
+            .WithGridAutomation(GridPresentationFixture.CreateStateCatalog(false)));
+        await Assert.That(page.ReadIsVisible(static p => p.SaveButton)).IsFalse();
+        await Assert.That(page.ReadIsVisible(static p => p.OtherTable, "Volume")).IsFalse();
+        await Assert.That(page.ReadIsVisible(static p => p.Table, "Volume")).IsTrue();
+        var row = GridRowSelector.ByCell("Area", "east").AndCell("Code", "A");
+        await Assert.That(() => page.ReadIsReadOnly(static p => p.Table, row, "Unit"))
+            .Throws<UiOperationException>().WithMessageContaining("WithStateSource");
+    }
+
+    [Test]
+    public async Task StateResolvesVisualGridAndUsesTheBoundFieldBeforeTheSortKey()
+    {
+        using var fixture = Launch();
+        HeadlessRuntime.Dispatch(() =>
+        {
+            var grid = new DataGrid { AutoGenerateColumns = false };
+            grid.Columns.Add(new DataGridTextColumn
+            {
+                Binding = new global::Avalonia.Data.Binding("Unit"), SortMemberPath = "Volume"
+            });
+            grid.Columns.Add(new DataGridTextColumn
+            {
+                Binding = new global::Avalonia.Data.Binding("Volume"), SortMemberPath = "Rank", IsVisible = false
+            });
+            AutomationProperties.SetAutomationId(grid, "PresentationGrid");
+            var row = new StackPanel();
+            var cell = new TextBox();
+            AutomationProperties.SetAutomationId(cell, "ComparisonGrid_Row0_Cell0");
+            row.Children.Add(cell);
+            AutomationProperties.SetAutomationId(row, "ComparisonGrid_Row0");
+            var visual = new StackPanel { Children = { row } };
+            AutomationProperties.SetAutomationId(visual, "ComparisonGrid");
+            AutomationProperties.SetName(visual, "GridByName");
+            fixture.Window.Content = new StackPanel { Children = { grid, visual } };
+            fixture.Window.UpdateLayout();
+        });
+        var resolver = new HeadlessControlResolver(fixture.Window)
+            .WithGridAutomation(GridPresentationFixture.CreateStateCatalog(false));
+        var page = new GridStatePage(resolver);
+        await Assert.That(page.ReadIsVisible(static p => p.Table, "Volume")).IsFalse();
+        await Assert.That(page.ReadIsVisible(static p => p.OtherTable)).IsTrue();
+        var composite = new GridStatePage(resolver.WithSingleSelect(nameof(GridStatePage.Composite),
+            SingleSelectParts.ByAutomationIds("GridByName", "Items") with { FallbackToName = true }));
+        await Assert.That(composite.ReadIsVisible(static p => p.Composite)).IsTrue();
+    }
+
+    [Test]
+    public async Task StateFixtureEnforcesRealEditorRules()
+    {
+        using var fixture = Launch(stateMode: "named");
+        var grid = fixture.Grid;
+        var editable = HeadlessRuntime.Dispatch(() =>
+        {
+            bool Open(string area, string code, string field)
+            {
+                var row = fixture.Rows.Single(item => item.Area == area && item.Code == code);
+                grid.FocusedRowIndex = Array.IndexOf(fixture.Rows, row);
+                grid.FocusedColumn = grid.Columns[field];
+                grid.UpdateLayout();
+                grid.ShowEditor();
+                var active = grid.ActiveEditor is not null;
+                if (active) grid.HideEditor();
+                return active;
+            }
+
+            return (Open("east", "A", "Unit"), Open("east", "B", "Unit"),
+                Open("east", "A", "Volume"), Open("east", "B", "Volume"));
+        });
+        await Assert.That(editable).IsEqualTo((false, true, true, false));
+    }
+
+    private static async Task VerifyState(Func<GridStatePage, Task> scenario, bool objectKeys = false)
+    {
+        using var fixture = Launch(stateMode: objectKeys ? "objects" : "named");
+        await scenario(GridStatePage.Create(new HeadlessControlResolver(fixture.Window),
+            GridPresentationFixture.CreateStateCatalog(objectKeys)));
+    }
+
     [Test]
     public async Task ObjectRowRemainsTheSameAfterFillReorderAndDoubleClick()
     {
@@ -123,11 +222,13 @@ public sealed class GridPresentationHeadlessTests
         await Assert.That(page.Opened.Text).IsEqualTo("None");
     }
 
-    private static Fixture Launch(string cultureName = "en-US")
+    private static Fixture Launch(string cultureName = "en-US", string? stateMode = null)
     {
         const string variable = "APPAUTOMATION_NATIVE_GRID_RUNTIME_FIXTURE";
         var previous = Environment.GetEnvironmentVariable(variable);
+        var previousState = Environment.GetEnvironmentVariable(GridPresentationFixture.StateEnvironmentVariable);
         Environment.SetEnvironmentVariable(variable, "presentation");
+        Environment.SetEnvironmentVariable(GridPresentationFixture.StateEnvironmentVariable, stateMode);
         var previousCulture = CultureInfo.CurrentCulture;
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(cultureName);
         try
@@ -150,11 +251,16 @@ public sealed class GridPresentationHeadlessTests
             CultureInfo.CurrentCulture = previousCulture;
             throw;
         }
-        finally { Environment.SetEnvironmentVariable(variable, previous); }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, previous);
+            Environment.SetEnvironmentVariable(GridPresentationFixture.StateEnvironmentVariable, previousState);
+        }
     }
 
     private sealed class Fixture(DesktopAppSession session, Page page, CultureInfo previousCulture) : IDisposable
     {
+        public Window Window => session.MainWindow;
         public Page Page { get; } = page;
         public Eremex.AvaloniaUI.Controls.DataGrid.DataGridControl Grid { get; } = HeadlessRuntime.Dispatch(() =>
             session.MainWindow.GetVisualDescendants().OfType<Eremex.AvaloniaUI.Controls.DataGrid.DataGridControl>()

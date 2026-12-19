@@ -33,6 +33,7 @@ internal sealed class RecorderStepEditor : Border
     private TextBox? _numberValue;
     private TextBox? _secondNumberValue;
     private ComboBox? _booleanValue;
+    private readonly RecorderStateFields? _stateFields;
     private TextBox? _dateValue;
     private TextBox? _secondDateValue;
     private TextBox? _timeValue;
@@ -79,7 +80,7 @@ internal sealed class RecorderStepEditor : Border
         var fields = new StackPanel { Spacing = 7 };
         fields.Children.Add(new TextBlock
         {
-            Text = $"Edit {(draft.WaitForValue ? "wait" : DescribeKind(draft.EditKind))}",
+            Text = draft.StateAddress is not null ? "Edit check" : $"Edit {(draft.WaitForValue ? "wait" : DescribeKind(draft.EditKind))}",
             FontWeight = FontWeight.SemiBold,
             Foreground = textBrush
         });
@@ -131,7 +132,12 @@ internal sealed class RecorderStepEditor : Border
             });
         }
 
-        if (draft.EditKind == RecorderStepEditKind.Assertion)
+        if (draft.StateAddress is { } address)
+        {
+            _stateFields = new(address, draft.ValueAccessorKind, draft.BoolValue, draft.WaitForValue);
+            fields.Children.Add(_stateFields);
+        }
+        else if (draft.EditKind == RecorderStepEditKind.Assertion)
         {
             AddTargetField(fields, "Actual target", draft.ControlName, "Change target", () => retarget(RecorderStepRetargetRole.AssertionTarget));
             BuildAssertionFields(fields, draft, retarget);
@@ -171,7 +177,7 @@ internal sealed class RecorderStepEditor : Border
             RefreshTransformFields();
         }
 
-        if (draft.GridRowConditions is { Count: > 0 })
+        if (_stateFields is null && draft.GridRowConditions is { Count: > 0 })
         {
             BuildGridRowFields(fields, draft);
         }
@@ -273,6 +279,7 @@ internal sealed class RecorderStepEditor : Border
         }
 
         _refreshLivePreview = RefreshPreview;
+        if (_stateFields is not null) _stateFields.Changed += RefreshPreview;
 
         void SchedulePreview()
         {
@@ -861,6 +868,13 @@ internal sealed class RecorderStepEditor : Border
         out string error,
         RecorderStepRetargetRole? pendingRetargetRole = null)
     {
+        if (_stateFields is not null)
+        {
+            draft = _sourceDraft with { BoolValue = _stateFields.Expected, WaitForValue = _stateFields.WaitForValue };
+            error = draft.BoolValue.HasValue ? string.Empty : "Choose True or False.";
+            return draft.BoolValue.HasValue;
+        }
+
         draft = _sourceDraft with
         {
             VariableName = _variableName?.Text ?? _sourceDraft.VariableName,

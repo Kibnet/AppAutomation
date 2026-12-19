@@ -28,13 +28,15 @@ using Eremex.AvaloniaUI.Controls.Editors;
 namespace DotnetDebug.Avalonia;
 
 // Opt-in native table in the ordinary sample window; its rows contain no automation properties.
-public static class GridPresentationFixture
+public static partial class GridPresentationFixture
 {
     public const string NotificationRecoveryEnvironmentVariable = "APPAUTOMATION_NOTIFICATION_RECOVERY_FIXTURE";
     public const string GroupHeadersEnvironmentVariable = "APPAUTOMATION_GRID_PRESENTATION_GROUP_HEADERS";
 
     public sealed record Row
     {
+        public string Area { get; init; } = string.Empty;
+        public string Code { get; init; } = string.Empty;
         public string Product { get; set; } = string.Empty;
         public decimal Volume { get; set; }
         public int PositionNumber { get; set; }
@@ -65,7 +67,9 @@ public static class GridPresentationFixture
             ? CultureInfo.GetCultureInfo(cultureName) : CultureInfo.CurrentCulture;
         var groupHeaders = Environment.GetEnvironmentVariable(GroupHeadersEnvironmentVariable);
         var withGroupHeaders = groupHeaders is "1" or "scroll";
-        var original = groupHeaders == "scroll"
+        var stateMode = Environment.GetEnvironmentVariable(StateEnvironmentVariable);
+        var original = stateMode is "named" or "objects" ? CreateStateRows()
+            : groupHeaders == "scroll"
             ? Enumerable.Range(0, 28).Select(index => new Row { Unit = index < 24 ? "kg" : "pcs" }).ToArray()
             : withGroupHeaders ? new[] { new Row { Unit = "kg" }, new Row { Unit = "pcs" } }
             : Enumerable.Range(0, 32).Select(index => index < 2 ? new Row()
@@ -170,6 +174,9 @@ public static class GridPresentationFixture
         root.Children.Add(opened);
         var buttons = new WrapPanel();
         root.Children.Add(buttons);
+        Action? publishState = null;
+        if (stateMode is "named" or "objects")
+            publishState = AddStateControls(root, grid, stateMode == "objects", AddButton);
         AddButton("PopulateFirst", () =>
         {
             original[0].Components = ["Alpha", "Beta"];
@@ -209,7 +216,7 @@ public static class GridPresentationFixture
         {
             var button = new Button { Content = id, Margin = new Thickness(0, 0, 5, 0) };
             AutomationProperties.SetAutomationId(button, id);
-            button.Click += (_, _) => { action(); Publish(); };
+            button.Click += (_, _) => { action(); Publish(); publishState?.Invoke(); };
             buttons.Children.Add(button);
         }
 

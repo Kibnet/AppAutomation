@@ -257,6 +257,14 @@ internal sealed class RecorderSelectorResolver
     {
         ArgumentNullException.ThrowIfNull(step);
 
+        if (RecorderStateAssertion.IsState(step))
+        {
+            // Validate the owner, not a transient editor, a presenter or a virtualized cell.
+            var owner = ValidateSelector(step.Control.LocatorValue, step.Control.LocatorKind, includeLogicalDescendants: true);
+            return new ExistingControlResolutionResult(owner.MatchedControl is not null, owner.MatchedControl,
+                owner.Status, owner.Message, owner.CanPersist);
+        }
+
         var presenterHints = _options.TimePickerHints.Where(RecorderTimePickerBinding.IsPresenterHint)
             .Where(hint => step.Control.ControlType == UiControlType.TimePicker && hint.LocatorKind == step.Control.LocatorKind
                 && hint.LocatorValue.Trim() == step.Control.LocatorValue).ToArray();

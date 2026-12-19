@@ -199,7 +199,9 @@ public sealed class PrimitiveProxyControlAdapter : IUiControlAdapter
         ArgumentNullException.ThrowIfNull(definition);
 
         return string.Equals(definition.PropertyName, _propertyName, StringComparison.Ordinal)
-            && SupportsRequestedType(requestedType, _target.TargetControlType);
+            && (requestedType == typeof(UiStateProbe)
+                ? definition.ControlType == _target.TargetControlType || definition.ControlType == UiControlType.AutomationElement
+                : SupportsRequestedType(requestedType, _target.TargetControlType));
     }
 
     /// <inheritdoc />
@@ -208,6 +210,10 @@ public sealed class PrimitiveProxyControlAdapter : IUiControlAdapter
         ArgumentNullException.ThrowIfNull(requestedType);
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(innerResolver);
+
+        if (requestedType == typeof(UiStateProbe))
+            return innerResolver.ResolveStateRoot(definition, _target.TargetLocatorValue,
+                _target.TargetLocatorKind, _target.FallbackToName, _target.TargetControlType);
 
         var targetDefinition = new UiControlDefinition(
             definition.PropertyName,

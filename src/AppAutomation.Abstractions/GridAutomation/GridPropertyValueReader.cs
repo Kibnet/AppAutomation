@@ -7,6 +7,18 @@ internal static class GridPropertyValueReader
 {
     private static readonly ConcurrentDictionary<PropertyCacheKey, PropertyResolution> PropertyCache = new();
 
+    private static readonly string[] ColumnSourcePaths = ["FieldName", "Binding.Path", "SortMemberPath"];
+
+    // A sort key can belong to another field. Capture and playback must prefer the actual binding.
+    public static string ReadColumnSourceField(object? column)
+    {
+        if (column is null) return string.Empty;
+        foreach (var path in ColumnSourcePaths)
+            if (TryReadPath(column, path, out var field) && field is string name && !string.IsNullOrWhiteSpace(name))
+                return name.Trim();
+        return string.Empty;
+    }
+
     public static bool TryReadPath(object source, string? propertyPath, out object? value)
     {
         return TryReadPath(source, propertyPath, out value, out _);

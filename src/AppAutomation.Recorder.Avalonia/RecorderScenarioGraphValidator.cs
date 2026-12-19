@@ -11,6 +11,9 @@ internal sealed record RecorderScenarioGraphValidationResult(
     IReadOnlyDictionary<Guid, string> StepErrors,
     string? Error)
 {
+    public IReadOnlyDictionary<RecorderGridRowValueReference, RecordedStep> RowValueSources { get; init; } =
+        new Dictionary<RecorderGridRowValueReference, RecordedStep>();
+
     public IReadOnlyDictionary<Guid, RecordedNumberOptions> GeneratedNumbers { get; init; } =
         new Dictionary<Guid, RecordedNumberOptions>();
 
@@ -76,6 +79,11 @@ internal static class RecorderScenarioGraphValidator
         for (var index = 0; index < steps.Count; index++)
         {
             var step = steps[index];
+            if (RecorderStateAssertion.IsState(step) && RecorderStateAssertion.ValidateShape(step) is { } stateError)
+            {
+                stepErrors[step.StepId] = stateError;
+                continue;
+            }
             if (step.ActionKind == RecordedActionKind.CallMethod)
             {
                 if (step.TargetControl is not null || step.MethodCall is not { IsWellFormed: true }
@@ -337,6 +345,7 @@ internal static class RecorderScenarioGraphValidator
                 stepErrors);
         return result with
         {
+            RowValueSources = rowValueSources,
             GeneratedNumbers = generatedValueDefinitions
                 .Where(static entry => entry.Value.GeneratedNumberOptions is not null)
                 .ToDictionary(static entry => entry.Key, static entry => entry.Value.GeneratedNumberOptions!)
@@ -402,6 +411,12 @@ internal static class RecorderScenarioGraphValidator
                         $"Grid step {index + 1} references a missing, later or non-text variable "
                         + $"for row column '{condition.ColumnName}'.");
                 }
+
+                if (RecorderStateAssertion.IsCell(step)
+                    && (!rowValueSources.TryGetValue(reference, out var source)
+                        || !RecorderStateAssertion.MatchesValue(source, condition)))
+                    return RecorderGraphStepValidationResult.Invalid(
+                        $"Cell check {index + 1} requires an active earlier value matching row key '{condition.ColumnName}'.");
             }
         }
 
@@ -441,6 +456,8 @@ internal static class RecorderScenarioGraphValidator
         RecorderGraphStepValidationResult ValidateRowAnchor(Guid anchor, IReadOnlyList<RecordedGridRowCondition>? conditions)
         {
             if (!anchors.TryGetValue(anchor, out var source)
+                || RecorderStateAssertion.IsCell(step) && (source.IsIgnored || !source.CanPersist
+                    || !RecorderValueCaptureAddress.MatchesRow(step, source))
                 || conditions is not { Count: > 0 }
                 || source.GridRowConditions is not { Count: > 0 } sourceConditions
                 || !string.Equals(step.Control.LocatorValue, source.Control.LocatorValue, StringComparison.Ordinal)

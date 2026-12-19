@@ -26,6 +26,10 @@ public sealed record UiControlDefinition(
     // Carries the read intent through scoped resolver wrappers without changing locator resolution.
     internal UiValueReadKind ValueReadKind { get; init; }
 
+    // State probes must retain the registered scope and grid mapping without resolving a visible part.
+    internal UiStateSource? StateSource { get; init; }
+    internal GridAutomationDefinition? StateGrid { get; init; }
+
     // An immediate filter can use a selectable list without a pending checkbox transaction.
     internal bool IsImmediateFilterItems { get; init; }
 
