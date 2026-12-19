@@ -132,7 +132,8 @@ public sealed class ComboBoxFilterControlAdapter : IUiControlAdapter
         ArgumentNullException.ThrowIfNull(requestedType);
         ArgumentNullException.ThrowIfNull(definition);
 
-        return requestedType == typeof(IComboBoxFilterControl)
+        return (requestedType == typeof(IComboBoxFilterControl)
+                || requestedType == typeof(UiStateProbe) && definition.ControlType == UiControlType.ComboBoxFilter)
             && string.Equals(definition.PropertyName, _propertyName, StringComparison.Ordinal);
     }
 
@@ -143,6 +144,8 @@ public sealed class ComboBoxFilterControlAdapter : IUiControlAdapter
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(innerResolver);
 
+        if (requestedType == typeof(UiStateProbe))
+            return _innerAdapter.Resolve(requestedType, definition, innerResolver);
         var inner = (IMultiSelectControl)_innerAdapter.Resolve(
             typeof(IMultiSelectControl),
             definition,

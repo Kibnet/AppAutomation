@@ -284,6 +284,13 @@ internal sealed class RecorderCommandRuntimeValidator
         RecordedStep step,
         RecorderRuntimeValidationTarget target)
     {
+        if (RecorderStateAssertion.IsState(step))
+        {
+            if (RecorderStateAssertion.ValidateAddress(step, _recorderOptions.GridAutomation) is { } error)
+                yield return Invalid(target, "state-assertion-invalid", error);
+            yield break;
+        }
+
         if (step.ValueKind is null || step.ValueAccessorKind is null)
         {
             yield return Invalid(

@@ -278,6 +278,9 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
     public TControl Resolve<TControl>(UiControlDefinition definition)
         where TControl : class
     {
+        if (typeof(TControl) == typeof(UiStateProbe))
+            return (TControl)(object)CreateStateProbe(definition);
+
         using var preparation = FlaUiPointerPreparation.Enter(this, UiInputPreparationContext.Capture());
         try
         {

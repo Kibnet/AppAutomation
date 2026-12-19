@@ -317,7 +317,7 @@ internal static class GridCellMetadataExtractor
                 continue;
             }
 
-            var sourceField = ReadColumnSourceField(column);
+            var sourceField = GridPropertyValueReader.ReadColumnSourceField(column);
             var logicalName = !string.IsNullOrWhiteSpace(sourceField) ? sourceField : ReadColumnCaption(column);
             if (string.IsNullOrWhiteSpace(logicalName))
             {
@@ -577,31 +577,6 @@ internal static class GridCellMetadataExtractor
                 AutomationProperties.GetName(control),
             _ => header.ToString()
         };
-    }
-
-    private static string ReadColumnSourceField(object column)
-    {
-        if (TryReadProperty(column, "FieldName", out var fieldValue)
-            && fieldValue is string field && !string.IsNullOrWhiteSpace(field)) return field.Trim();
-        if (TryReadProperty(column, "SortMemberPath", out var sortMemberPathValue)
-            && sortMemberPathValue is string sortMemberPath
-            && !string.IsNullOrWhiteSpace(sortMemberPath))
-        {
-            return sortMemberPath.Trim();
-        }
-
-        if (TryReadProperty(column, "Binding", out var binding)
-            && binding is not null
-            && TryReadProperty(binding, "Path", out var pathValue))
-        {
-            var bindingPath = pathValue?.ToString();
-            if (!string.IsNullOrWhiteSpace(bindingPath))
-            {
-                return bindingPath.Trim();
-            }
-        }
-
-        return string.Empty;
     }
 
     private static GridCellEditorKind? InferNativeEditorKind(object column)

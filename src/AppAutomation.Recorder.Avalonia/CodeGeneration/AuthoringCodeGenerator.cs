@@ -157,6 +157,9 @@ internal sealed class AuthoringCodeGenerator
         }
 
         var restoredSteps = recovery.State.Steps;
+        if (FindInvalidStateAddress(restoredSteps, options.GridAutomation) is { } addressError)
+            return RecorderAutosaveRestoreResult.Failed(addressError);
+
         IReadOnlyList<RecorderMethodChoice> restoredMethodChoices = [];
         if (restoredSteps.Any(static step => step.ActionKind == RecordedActionKind.CallMethod))
         {
@@ -203,6 +206,9 @@ internal sealed class AuthoringCodeGenerator
             return RecorderSaveResult.Failed("Authoring project directory is not configured.");
 
         cancellationToken.ThrowIfCancellationRequested();
+        if (FindInvalidStateAddress(steps, options.GridAutomation) is { } addressError)
+            return RecorderSaveResult.Failed(addressError);
+
         var target = ResolveTargetConfiguration(window, options,
             Path.GetFullPath(options.AuthoringProjectDirectory), outputDirectoryOverride, saveContext);
         var request = new AuthoringSaveRequest(target,
@@ -353,7 +359,9 @@ internal sealed class AuthoringCodeGenerator
                     $"Recorded actions for locator '{conflictingControl.LocatorKind}:{conflictingControl.LocatorValue}' require incompatible control types: {string.Join(", ", requiredTypes.Select(static type => $"UiControlType.{type}"))}. Recorder will not generate duplicate control properties.");
             }
 
-            var usage = typedUsages.Length > 0 ? typedUsages[0] : usageGroup.First();
+            var usage = typedUsages.Length > 0
+                ? typedUsages.FirstOrDefault(static item => item.RequiresGridProperty, typedUsages[0])
+                : usageGroup.First();
             var control = usage.Control;
             var key = usageGroup.Key;
             var typedKey = AuthoringProjectScanner.CreateTypedControlKey(
@@ -402,6 +410,10 @@ internal sealed class AuthoringCodeGenerator
                 }
             }
 
+            // GridAutomationAdapter selects its schema by page property, not just by locator.
+            if (usage.RequiresGridProperty && controlInfo!.PropertyName != control.ProposedPropertyName)
+                return await RejectAsync($"Grid state requires page property '{control.ProposedPropertyName}'. "
+                    + $"Check its locator and grid registration; '{controlInfo.PropertyName}' cannot replace it.");
             resolvedControlsByKey.Add(key, controlInfo!);
             foreach (var warning in usageGroup
                          .Select(static candidate => candidate.Control.Warning)
@@ -419,8 +431,8 @@ internal sealed class AuthoringCodeGenerator
         var renderedStatements = RenderScenarioStatements(persistableSteps, graphValidation, out _,
             propertyNamesByControlKey, cancellationToken);
 
-        var containsAssertions = persistableSteps.Any(
-            static step => step.ActionKind == RecordedActionKind.AssertValue);
+        var containsAssertions = persistableSteps.Any(static step => step.ActionKind == RecordedActionKind.AssertValue
+            && !(step.WaitForValue && RecorderStateAssertion.IsState(step)));
         var awaitsMethod = persistableSteps.Any(static step => step.MethodCall is { ReturnsTask: true });
         var requiresAsync = containsAssertions || awaitsMethod || persistableSteps.Any(
             static step => step.ActionKind == RecordedActionKind.CaptureCopiedValue);
@@ -586,10 +598,13 @@ internal sealed class AuthoringCodeGenerator
         return true;
     }
 
-    private static bool IsTypeAgnosticControlAction(RecordedActionKind actionKind)
+    private static string? FindInvalidStateAddress(IReadOnlyList<RecordedStep> steps, GridAutomationCatalog grids)
     {
-        return actionKind is RecordedActionKind.WaitUntilExists
-            or RecordedActionKind.InvokeContextMenuItem;
+        foreach (var step in steps)
+            if (!step.IsIgnored && RecorderStateAssertion.IsState(step)
+                && RecorderStateAssertion.ValidateAddress(step, grids) is { } error)
+                return error;
+        return null;
     }
 
     private static IEnumerable<RecorderControlUsage> GetControlUsages(RecordedStep step)
@@ -597,8 +612,10 @@ internal sealed class AuthoringCodeGenerator
         if (step.ActionKind == RecordedActionKind.CallMethod) yield break;
         yield return new RecorderControlUsage(
             step.Control,
-            IsTypeAgnosticControlAction(step.ActionKind),
-            step.ActionKind.ToString());
+            step.ActionKind is RecordedActionKind.WaitUntilExists or RecordedActionKind.InvokeContextMenuItem
+                || step.ValueAccessorKind == RecorderValueAccessorKind.IsVisible && step.GridTargetColumnName is null,
+            step.ActionKind.ToString(),
+            RequiresGridProperty: RecorderStateAssertion.IsState(step) && step.GridTargetColumnName is not null);
 
         if (step.NumericExpectedExpression is not { } expression)
         {
@@ -629,7 +646,8 @@ internal sealed class AuthoringCodeGenerator
     private readonly record struct RecorderControlUsage(
         RecordedControlDescriptor Control,
         bool IsTypeAgnostic,
-        string Requirement);
+        string Requirement,
+        bool RequiresGridProperty = false);
 
     internal RecorderOutputDescription DescribeOutput(
         Window window,

@@ -91,7 +91,11 @@ public partial class App : Application
                 ? RecorderHotkeys.Default
                 : new RecorderHotkeys { Save = saveHotkey },
             AllowNameLocators = false,
-            GridAutomation = SampleGridAutomation.CreateRecorderCatalog(),
+            GridAutomation = Environment.GetEnvironmentVariable(GridPresentationFixture.StateEnvironmentVariable) switch
+            {
+                "named" => GridPresentationFixture.CreateStateCatalog(),
+                _ => SampleGridAutomation.CreateRecorderCatalog()
+            },
             MultiItemControls = SampleMultiItemAutomation.CreateCatalog()
         };
         options.MultiSelectHints.Add(new RecorderMultiSelectHint(

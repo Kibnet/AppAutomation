@@ -22,6 +22,7 @@ internal sealed partial class RecorderGridCaptureResolver
 
     private readonly AppAutomationRecorderOptions _options;
     private readonly RecorderSelectorResolver _selectorResolver;
+    private readonly HashSet<(UiLocatorKind Kind, string Value)> _gridLocators;
     private readonly RecorderCaptureControlReader _controlReader;
     private readonly Func<Control?>? _validationRootProvider;
 
@@ -32,15 +33,16 @@ internal sealed partial class RecorderGridCaptureResolver
         _options = options;
         _selectorResolver = selectorResolver;
         _controlReader = controlReader;
+        _gridLocators = options.GridAutomation.Select(grid => (grid.CaptureLocatorKind, grid.CaptureLocatorValue)).ToHashSet();
         _validationRootProvider = validationRootProvider;
     }
 
     internal bool IsConfiguredGridRoot(Control source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        return _options.GridAutomation.Any(definition =>
-            TryGetLocator(source, definition.CaptureLocatorKind, out var locatorValue)
-            && string.Equals(definition.CaptureLocatorValue, locatorValue, StringComparison.Ordinal));
+        return _gridLocators.Count > 0
+            && (TryGetLocator(source, UiLocatorKind.AutomationId, out var id) && _gridLocators.Contains((UiLocatorKind.AutomationId, id))
+                || TryGetLocator(source, UiLocatorKind.Name, out var name) && _gridLocators.Contains((UiLocatorKind.Name, name)));
     }
 
     internal IReadOnlyList<Control> ReadMaterializedGridCellControls(Control source) =>

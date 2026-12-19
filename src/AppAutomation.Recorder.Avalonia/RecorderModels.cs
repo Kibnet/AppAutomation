@@ -143,7 +143,8 @@ public enum RecorderValueAccessorKind
     GridCellValue = 13,
     IsReadOnly = 14,
     NumericText = 15,
-    GridHeaderText = 16
+    GridHeaderText = 16,
+    IsVisible = 17
 }
 
 internal enum RecorderComparisonKind
@@ -396,7 +397,8 @@ internal sealed record RecorderSemanticValueDescription(
 
 internal sealed record RecorderSemanticValueSnapshot(
     RecordedStep Prototype,
-    RecorderSemanticValueDescription Description);
+    RecorderSemanticValueDescription Description,
+    bool UnmappedGridColumn = false);
 
 internal sealed record RecorderCheckpointOption(
     Guid CheckpointId,
@@ -612,7 +614,7 @@ internal sealed record RecordedStep(
 
     public string? CapturedDisplayText { get; init; }
 
-    // Hotkey waits reuse the semantic target/expected-value payload; Check keeps immediate assertion semantics.
+    // Hotkeys and explicit state waits reuse the assertion target and expected value.
     public bool WaitForValue { get; init; }
 
     public RecorderGeneratedValueKind GeneratedValueKind { get; init; }

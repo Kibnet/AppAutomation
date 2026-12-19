@@ -207,6 +207,12 @@ Recorder captures UI-affine context and a fixed step snapshot before scheduling 
 
 The `[UiControl]` source generator supports non-generic, non-file-local, top-level `partial` pages derived from `UiPage`. It preserves their accessibility and abstract/sealed intent. Generic, file-local, nested and non-partial declarations receive diagnostics instead of a generated incompatible type. Pages with the same short name in different namespaces have distinct deterministic source hints, and locator strings are emitted as escaped C# literals.
 
+## 12. Control and column visibility
+
+In **Check**, choose **Visible** for a control or column header. Select True or False. **Wait until** replaces the immediate assertion with a wait. To check a hidden target, record it while visible, change the expectation to False in **Edit**, then place the step after the action that hides it.
+
+Use a page locator and the grid catalog. If a typed control can disappear from the automation tree, publish its actual root type with its visibility. No interaction with the control is required. Missing peers, offscreen elements and disabled controls cannot prove that a target is hidden. Where UI Automation cannot report the actual state, bind a dedicated source with `WithStateSource`. The [sample](../../sample/DotnetDebug.Avalonia/GridPresentationFixture.State.cs) and its [shared page](../../sample/DotnetDebug.AppAutomation.Authoring/Pages/GridStatePage.cs) show both ends of the contract.
+
 ## Русская версия
 
 [English](#appautomation-advanced-integration) | **Русский**
@@ -521,3 +527,36 @@ GridColumnDefinition.Auto("ProductionRate").AtRuntime("Производител�
 Recorder фиксирует UI-контекст и снимок шагов до передачи scan проекта, генерации C# и записи файлов рабочему потоку. Save и autosave по-прежнему выполняются последовательно. Успешный Save подтверждает только захваченную ревизию содержимого: новое действие сохраняет ожидающий autosave, а неизменная повторная валидация не создаёт dirty-ревизию. Структура recovery payload проверяется до замены журнала; формат валидных прежних autosave не меняется.
 
 Генератор `[UiControl]` поддерживает top-level `partial` страницы `UiPage`, не являющиеся generic или file-local, сохраняя accessibility и намеренные abstract/sealed. Для generic, file-local, nested и non-partial выдаётся диагностика, а не несовместимый тип. Страницы с одинаковым коротким именем в разных namespace получают разные детерминированные hint-имена; locator-строки выводятся с корректным C#-экранированием.
+
+## 13. Видимость элемента и столбца
+
+В **Check** выберите **Visible** для элемента или заголовка столбца. Укажите True или False. Без галочки **Wait until** проверка выполняется сразу, с галочкой — ждёт заданного состояния. Если цель уже скрыта, запишите её в видимом состоянии, в **Edit** выберите False и переместите шаг после действия, которое её скрывает.
+
+```csharp
+Page.WaitUntilIsVisible(static page => page.SaveButton, false);
+Page.WaitUntilIsVisible(static page => page.Table, "Volume", true);
+```
+
+- `IsVisible` проверяет видимость элемента с учётом родителей или столбца в готовой таблице, а не попадание в экран. У таблицы может быть ноль строк.
+- Headless может прочитать видимость элемента и однозначно найденного столбца напрямую. Во FlaUI отсутствие элемента или заголовка в UIA не отличает скрытие от виртуализации. Для скрытых целей и столбцов во FlaUI подключите источник состояния.
+
+```csharp
+var resolver = innerResolver.WithGridAutomation(catalog)
+    .WithStateSource("StateScope", "StateStatus", nameof(MyPage.Table), nameof(MyPage.SaveButton));
+```
+
+Укажите имена свойств страницы при регистрации, а в фактах — фактические AutomationId. Разместите отдельный доступный UIA-узел `StateStatus` рядом с целями внутри общего предка `StateScope`. Не перезаписывайте ItemStatus самой таблицы и её заголовков. Обновляйте состояние по изменению свойств и состава выборки, включая начало загрузки (`Ready = false`) и её завершение.
+
+```csharp
+// Если peer скрытого элемента исчезает, укажите тип фактического корня, а не поля страницы.
+var state = new UiStateSnapshot("StateScope", instanceId, ++revision, ready,
+[
+    UiStateFact.Visible("SaveButtonId", saveButton.IsEffectivelyVisible, UiControlType.Button),
+    UiStateFact.Visible("GridId", grid.IsEffectivelyVisible, UiControlType.Grid),
+    UiStateFact.Column("GridId", "Volume", volumeColumn.IsVisible)
+]);
+AutomationProperties.SetItemStatus(scope, state.Stamp);
+AutomationProperties.SetItemStatus(status, state.ToAutomationValue());
+```
+
+`instanceId` уникален для экземпляра владельца; `revision` возрастает при изменениях. Публикуйте только нужные технические ключи, без содержимого ячеек. При отсутствии факта исполнитель не подставит False. См. [стенд](../../sample/DotnetDebug.Avalonia/GridPresentationFixture.State.cs) и [общий сценарий](../../sample/DotnetDebug.AppAutomation.Authoring/Pages/GridStatePage.cs).

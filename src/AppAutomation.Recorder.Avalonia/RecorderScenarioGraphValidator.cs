@@ -76,6 +76,11 @@ internal static class RecorderScenarioGraphValidator
         for (var index = 0; index < steps.Count; index++)
         {
             var step = steps[index];
+            if (RecorderStateAssertion.IsState(step) && RecorderStateAssertion.ValidateShape(step) is { } stateError)
+            {
+                stepErrors[step.StepId] = stateError;
+                continue;
+            }
             if (step.ActionKind == RecordedActionKind.CallMethod)
             {
                 if (step.TargetControl is not null || step.MethodCall is not { IsWellFormed: true }

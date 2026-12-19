@@ -92,7 +92,7 @@ public sealed class SingleSelectControlAdapter : IUiControlAdapter
     {
         ArgumentNullException.ThrowIfNull(requestedType);
         ArgumentNullException.ThrowIfNull(definition);
-        return requestedType == typeof(IComboBoxControl)
+        return (requestedType == typeof(IComboBoxControl) || requestedType == typeof(UiStateProbe))
             && definition.ControlType == UiControlType.ComboBox
             && string.Equals(definition.PropertyName, _propertyName, StringComparison.Ordinal);
     }
@@ -100,6 +100,8 @@ public sealed class SingleSelectControlAdapter : IUiControlAdapter
     public object Resolve(Type requestedType, UiControlDefinition definition, IUiControlResolver innerResolver)
     {
         ArgumentNullException.ThrowIfNull(innerResolver);
+        if (requestedType == typeof(UiStateProbe))
+            return innerResolver.ResolveStateRoot(definition, _parts.RootLocator, _parts.LocatorKind, _parts.FallbackToName);
         return new CompositeSingleSelectControl(definition.LocatorValue, _propertyName, _parts, innerResolver);
     }
 

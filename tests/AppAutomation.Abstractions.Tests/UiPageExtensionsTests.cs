@@ -533,6 +533,118 @@ public sealed class UiPageExtensionsTests
         public bool? IsChecked { get => isChecked; set => write(); }
     }
 
+    [Test]
+    public async Task WaitUntilIsVisible_DoesNotUseMissingOrChangingPublicationAsFalse()
+    {
+        var reads = 0;
+        var page = new StatePage(new StateResolver(() =>
+        {
+            var revision = ++reads;
+            var state = new UiStateSnapshot("Owner", "one", revision, revision != 1,
+                revision == 2 ? [] : [UiStateFact.Visible("SaveButton", revision == 4, UiControlType.Button)]);
+            var after = revision == 3 ? (state with { Revision = 4 }).Stamp : state.Stamp;
+            return (state, after);
+        }).WithStateSource("Owner", "Status", "SaveButton"));
+
+        page.WaitUntilIsVisible(static p => p.SaveButton, false);
+        await Assert.That(reads).IsEqualTo(5);
+    }
+
+    [Test]
+    public async Task WaitUntilIsVisible_RejectsReplacedOwnerInsteadOfFollowingItsState()
+    {
+        var reads = 0;
+        var page = new StatePage(new StateResolver(() =>
+        {
+            var first = ++reads == 1;
+            var state = new UiStateSnapshot("Owner", first ? "one" : "another", 1, true,
+                [UiStateFact.Visible("SaveButton", first, UiControlType.Button)]);
+            return (state, state.Stamp);
+        }).WithStateSource("Owner", "Status", "SaveButton"));
+
+        var failure = Assert.Throws<UiOperationException>(() => page.WaitUntilIsVisible(static p => p.SaveButton, false));
+        await Assert.That(failure.Message).Contains("owner");
+        await Assert.That(reads).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task ReadIsVisible_FollowsButtonProxyButNotAnUnrelatedGridOfTheSameName()
+    {
+        var snapshot = new UiStateSnapshot("Owner", "one", 1, true,
+            [UiStateFact.Visible("SaveButton", false), UiStateFact.Visible("ActualButton", true),
+             UiStateFact.Visible("OtherGrid", false)]);
+        var resolver = new StateResolver(() => (snapshot, snapshot.Stamp))
+            .WithButtonProxy("SaveButton", "ActualButton")
+            .WithGridAutomation(new GridAutomationCatalog().Add(
+                GridAutomationDefinition.ByAutomationIds("SaveButton", "OtherGrid", "OtherGrid")))
+            .WithStateSource("Owner", "Status", "SaveButton");
+
+        await Assert.That(new StatePage(resolver).ReadIsVisible(static p => p.SaveButton)).IsTrue();
+
+        var hidden = new StatePage(new StateResolver(() => (snapshot, snapshot.Stamp))
+            .WithStateSource("Owner", "Status", "SaveButton"));
+        foreach (var fact in new[] { UiStateFact.Visible("SaveButton", false),
+                     UiStateFact.Visible("SaveButton", false, UiControlType.Label) })
+        {
+            snapshot = snapshot with { Facts = [fact] };
+            await Assert.That(() => hidden.ReadIsVisible(static p => p.SaveButton))
+                .Throws<UiOperationException>().WithMessageContaining("Expected Button");
+        }
+    }
+
+    [Test]
+    public async Task VisibilityWait_SkipsUnchangedPublicationAndRechecksUniqueTargetBeforeSuccess()
+    {
+        var state = new UiStateSnapshot("Owner", "one", 1, true, [UiStateFact.Visible("SaveButton", false)]);
+        var definition = new UiControlDefinition("SaveButton", UiControlType.Button, "SaveButton")
+        {
+            StateSource = new("Owner", "Status", ["SaveButton"])
+        };
+        var request = new UiStateRequest(null, UiOperationTimeoutBudget.Start(5000, "visibility"), true);
+        var payloads = 0;
+        string Status(string id)
+        {
+            if (id == "Owner") return state.Stamp;
+            payloads++;
+            return state.ToAutomationValue();
+        }
+        UiStateObservation Read() => request.Observe(definition, "window",
+            (_, id, _) => id == "SaveButton" && state.Revision == 2 ? throw new InvalidOperationException("ambiguous") : id,
+            Status, static _ => null, first: static (_, id, _) => id);
+
+        await Assert.That(Read().Value).IsEqualTo(false);
+        await Assert.That(Read().Value).IsNull();
+        await Assert.That(payloads).IsEqualTo(1);
+        state = state with { Revision = 2, Facts = [UiStateFact.Visible("SaveButton", true)] };
+        var error = Assert.Throws<InvalidOperationException>(() => Read());
+        await Assert.That(error.Message).Contains("ambiguous");
+    }
+
+    private sealed class StateResolver(Func<(UiStateSnapshot State, string FinalStamp)> next) : IUiControlResolver
+    {
+        public UiRuntimeCapabilities Capabilities { get; } = new("test-state-source");
+
+        public TControl Resolve<TControl>(UiControlDefinition definition) where TControl : class
+        {
+            if (typeof(TControl) != typeof(UiStateProbe))
+                throw new InvalidOperationException("The state read must not resolve the hidden button.");
+            return (TControl)(object)(UiStateProbe)(request =>
+            {
+                var (state, finalStamp) = next();
+                var initial = true;
+                string Read(string id)
+                {
+                    if (id == "Status") return state.ToAutomationValue();
+                    if (!initial) return finalStamp;
+                    initial = false;
+                    return state.Stamp;
+                }
+                return request.Observe(definition, "window", static (_, id, _) => id == "SaveButton" ? null : id,
+                    Read, static _ => null);
+            });
+        }
+    }
+
     private sealed class CallbackResolver(Func<ICheckBoxControl> resolve) : IUiControlResolver
     {
         public UiRuntimeCapabilities Capabilities { get; } = new("fake-runtime");

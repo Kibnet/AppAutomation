@@ -12,7 +12,6 @@ internal static class HeadlessGridRuntimeAccess
 {
     private const BindingFlags PublicInstance = BindingFlags.Public | BindingFlags.Instance;
     private static readonly string[] CancelEditingMethods = ["CancelEditing", "CloseEditor", "HideEditor"];
-    private static readonly string[] ColumnSourcePaths = ["FieldName", "SortMemberPath", "Binding.Path"];
 
     public static object?[] ReadSourceItems(Control grid)
     {
@@ -33,6 +32,20 @@ internal static class HeadlessGridRuntimeAccess
 
     public static string[] ReadColumnNames(Control grid) => ReadColumnMetadata(grid).Names;
 
+    internal static bool? ReadColumnVisibility(Control grid, GridColumnDefinition column)
+    {
+        if (!GridPropertyValueReader.TryReadProperty(grid, "Columns", out var columns) || columns is not IEnumerable items)
+            return null;
+
+        var matches = items.Cast<object>().Where(item =>
+            GridPropertyValueReader.ReadColumnSourceField(item) == column.SourceFieldName).Take(2).ToArray();
+        if (matches.Length != 1)
+            throw new InvalidOperationException(matches.Length == 0
+                ? $"Source column for '{column.LogicalName}' is missing from the grid schema."
+                : $"Ambiguous source column for '{column.LogicalName}'.");
+        return GridPropertyValueReader.TryReadProperty(matches[0], "IsVisible", out var flag) ? flag as bool? : null;
+    }
+
     public static (string[] Names, string[] Fields) ReadColumnMetadata(Control grid)
     {
         ArgumentNullException.ThrowIfNull(grid);
@@ -44,7 +57,7 @@ internal static class HeadlessGridRuntimeAccess
         }
 
         var nativeColumns = values.Cast<object?>().ToArray();
-        var fields = nativeColumns.Select(ReadSourceColumnName).ToArray();
+        var fields = nativeColumns.Select(GridPropertyValueReader.ReadColumnSourceField).ToArray();
         var names = nativeColumns
             .Select((column, index) =>
             {
@@ -78,15 +91,6 @@ internal static class HeadlessGridRuntimeAccess
                 names[index] = fields[index];
         }
         return names;
-    }
-
-    private static string ReadSourceColumnName(object? column)
-    {
-        if (column is null) return string.Empty;
-        foreach (var path in ColumnSourcePaths)
-            if (GridPropertyValueReader.TryReadPath(column, path, out var field)
-                && field is string name && !string.IsNullOrWhiteSpace(name)) return name.Trim();
-        return string.Empty;
     }
 
     public static Control? FindCell(

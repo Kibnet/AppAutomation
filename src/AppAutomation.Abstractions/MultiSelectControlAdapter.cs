@@ -128,7 +128,8 @@ public sealed class MultiSelectControlAdapter : IUiControlAdapter
         ArgumentNullException.ThrowIfNull(requestedType);
         ArgumentNullException.ThrowIfNull(definition);
 
-        return requestedType == typeof(IMultiSelectControl)
+        return (requestedType == typeof(IMultiSelectControl)
+                || requestedType == typeof(UiStateProbe) && definition.ControlType == UiControlType.MultiSelect)
             && string.Equals(definition.PropertyName, _propertyName, StringComparison.Ordinal);
     }
 
@@ -139,6 +140,8 @@ public sealed class MultiSelectControlAdapter : IUiControlAdapter
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(innerResolver);
 
+        if (requestedType == typeof(UiStateProbe))
+            return innerResolver.ResolveStateRoot(definition, _parts.RootLocator, _parts.LocatorKind, _parts.FallbackToName);
         return new MultiSelectControl(definition.PropertyName, _parts, innerResolver, _state,
             isComboBoxFilter: definition.ControlType == UiControlType.ComboBoxFilter);
     }

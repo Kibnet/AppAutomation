@@ -161,6 +161,9 @@ internal static class RecorderStatementEmitter
         RecorderGridTargetVariables? gridTargets = null,
         IReadOnlyDictionary<Guid, RecordedNumberOptions>? generatedNumbers = null)
     {
+        if (RecorderStateAssertion.IsState(step) && RecorderStateAssertion.ValidateShape(step) is { } stateError)
+            throw new InvalidOperationException(stateError);
+
         if (step.ActionKind == RecordedActionKind.CallMethod)
             return GenerateMethodCallStatement(step);
 
@@ -197,6 +200,8 @@ internal static class RecorderStatementEmitter
                 copiedValueVariables,
                 rowVariables,
                 spinnerKeyVariables),
+            RecordedActionKind.AssertValue when RecorderStateAssertion.IsState(step) =>
+                GenerateStateAssertion(step, propertyName),
             RecordedActionKind.AssertValue => GenerateAssertionStatement(
                 step,
                 propertyName,
@@ -454,6 +459,17 @@ internal static class RecorderStatementEmitter
             + $"throw new global::System.InvalidOperationException(\"Grid '{EscapeString(propertyName)}' "
             + $"confirmed key '{EscapeString(keyCondition.ColumnName)}' differs from its UI source.\");";
         return string.Join(Environment.NewLine, guards.Append(statement).Append(confirmation));
+    }
+
+    private static string GenerateStateAssertion(RecordedStep step, string propertyName)
+    {
+        var arguments = $"static page => page.{propertyName}";
+        if (step.GridTargetColumnName is not null)
+            arguments += $", {FormatGridTargetColumn(step)}";
+        var expected = FormatBoolean(step.BoolValue);
+        return step.WaitForValue
+            ? $"Page.WaitUntilIsVisible({arguments}, {expected});"
+            : $"await Assert.That(Page.ReadIsVisible({arguments})).IsEqualTo({expected});";
     }
 
     private static string GenerateAssertionStatement(

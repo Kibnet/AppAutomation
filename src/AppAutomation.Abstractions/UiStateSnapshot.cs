@@ -1,0 +1,86 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace AppAutomation.Abstractions;
+
+/// <summary>
+/// A logical state exposed by the UI, independent of realization and viewport position.
+/// Use automation IDs and logical column keys.
+/// </summary>
+public sealed record UiStateFact(
+    string AutomationId,
+    [property: JsonRequired] bool Value,
+    string? ColumnName = null)
+{
+    /// <summary>Type of the actual root, required for typed targets with no native peer.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public UiControlType? ControlType { get; init; }
+
+    /// <summary>Effective visibility of the control itself, including its parents.</summary>
+    public static UiStateFact Visible(string automationId, bool visible) => new(automationId, visible);
+
+    /// <summary>Publishes the root type as well as visibility when the peer can disappear.</summary>
+    public static UiStateFact Visible(string automationId, bool visible, UiControlType controlType) =>
+        new(automationId, visible) { ControlType = controlType };
+
+    /// <summary>Visibility in the current schema, including columns outside the viewport.</summary>
+    public static UiStateFact Column(string gridAutomationId, string columnName, bool visible) =>
+        new(gridAutomationId, visible, columnName);
+}
+
+/// <summary>
+/// Optional state publication for controls whose logical state is not observable natively.
+/// Publish Stamp on the common ancestor and ToAutomationValue() on a dedicated status element.
+/// Use a new instance ID on replacement and advance the revision on every view or state change.
+/// </summary>
+public sealed record UiStateSnapshot(
+    string ScopeId,
+    string InstanceId,
+    [property: JsonRequired] long Revision,
+    [property: JsonRequired] bool Ready,
+    UiStateFact[] Facts)
+{
+    private const string Prefix = "AppAutomation.State/1:";
+
+    /// <summary>Identifies the current owner and revision in the scope's ItemStatus.</summary>
+    [JsonIgnore]
+    public string Stamp => Prefix + JsonSerializer.Serialize(new { ScopeId, InstanceId, Revision });
+
+    /// <summary>Encodes this snapshot for the dedicated status element's ItemStatus.</summary>
+    public string ToAutomationValue()
+    {
+        Validate();
+        return Prefix + JsonSerializer.Serialize(this);
+    }
+
+    private void Validate()
+    {
+        if (string.IsNullOrWhiteSpace(ScopeId) || string.IsNullOrWhiteSpace(InstanceId) || Revision < 0 || Facts is null)
+            throw new InvalidOperationException("The state source must identify its scope, owner and current revision.");
+
+        foreach (var fact in Facts)
+        {
+            if (fact is null || string.IsNullOrWhiteSpace(fact.AutomationId)
+                || fact.ControlType is { } type && (fact.ColumnName is not null || !Enum.IsDefined(type))
+                || fact.ColumnName is not null && string.IsNullOrWhiteSpace(fact.ColumnName))
+                throw new InvalidOperationException("Invalid control or column address in the UI state source.");
+        }
+    }
+
+    internal static UiStateSnapshot Parse(string payload)
+    {
+        if (!payload.StartsWith(Prefix, StringComparison.Ordinal))
+            throw new InvalidOperationException("Unsupported UI state publication format.");
+        try
+        {
+            var snapshot = JsonSerializer.Deserialize<UiStateSnapshot>(payload.AsSpan(Prefix.Length))
+                ?? throw new InvalidOperationException("Empty UI state snapshot.");
+            snapshot.Validate();
+            return snapshot;
+        }
+        catch (JsonException)
+        {
+            throw new InvalidOperationException("Invalid UI state snapshot. Check required properties and value types.");
+        }
+    }
+}

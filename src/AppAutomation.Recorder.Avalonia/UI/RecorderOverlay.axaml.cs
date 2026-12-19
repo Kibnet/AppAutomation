@@ -688,6 +688,7 @@ internal sealed partial class RecorderOverlay : UserControl
         var menu = new MenuFlyout();
         if (!selection.CanCaptureAssertions)
         {
+            AddStateCheckMenuItem(menu, selection);
             menu.Items.Add(new MenuItem
             {
                 Header = selection.ValueDescriptionError
@@ -824,6 +825,7 @@ internal sealed partial class RecorderOverlay : UserControl
         };
         assertEnabled.Click += (_, _) => ShowEnabledAssertionEditor(selection);
         menu.Items.Add(assertEnabled);
+        AddStateCheckMenuItem(menu, selection);
 
         if (!hasReadableValue && !string.IsNullOrWhiteSpace(selection.ValueDescriptionError))
         {

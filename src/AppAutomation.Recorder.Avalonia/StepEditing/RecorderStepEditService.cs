@@ -215,6 +215,20 @@ internal static class RecorderStepEditService
             return false;
         }
 
+        if (RecorderStateAssertion.IsState(source))
+        {
+            if (draft.RetargetPrototype is not null || source.GridTargetColumnName != draft.GridTargetColumnName
+                || !(source.GridRowConditions ?? []).SequenceEqual(draft.GridRowConditions ?? []))
+            {
+                candidate = null;
+                error = "A state check keeps its original target. Record a new check to change it.";
+                return false;
+            }
+            candidate = source with { BoolValue = draft.BoolValue, WaitForValue = draft.WaitForValue };
+            error = RecorderStateAssertion.ValidateShape(candidate) ?? string.Empty;
+            return error.Length == 0;
+        }
+
         var target = ApplyRetarget(source, draft.RetargetPrototype);
         var previewDraft = draft.TextTransform is null && target.TextTransform is not null
             ? draft with { CurrentPreview = draft.SourceTextPreview ?? draft.CurrentPreview } : draft;

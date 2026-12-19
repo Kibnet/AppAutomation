@@ -33,6 +33,8 @@ public sealed class GridAutomationAdapter : IUiControlAdapter
         ArgumentNullException.ThrowIfNull(definition);
 
         return (requestedType == typeof(IGridControl)
+                || (requestedType == typeof(UiStateProbe)
+                    && definition.ControlType is UiControlType.Grid or UiControlType.DataGridView)
                 || requestedType == typeof(IAddressableGridControl))
             && string.Equals(
                 definition.PropertyName,
@@ -55,6 +57,9 @@ public sealed class GridAutomationAdapter : IUiControlAdapter
             LocatorKind = _definition.RuntimeLocatorKind,
             FallbackToName = _definition.RuntimeFallbackToName
         };
+        if (requestedType == typeof(UiStateProbe))
+            return innerResolver.Resolve<UiStateProbe>(runtimeDefinition with { StateGrid = _definition });
+
         var grid = innerResolver.Resolve<IGridControl>(runtimeDefinition);
         var columns = GridAutomationColumnResolver.Resolve(grid, _definition);
 

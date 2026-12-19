@@ -131,7 +131,7 @@ public sealed class TimePickerControlAdapter : IUiControlAdapter
     {
         ArgumentNullException.ThrowIfNull(requestedType);
         ArgumentNullException.ThrowIfNull(definition);
-        return requestedType == typeof(ITimePickerControl)
+        return (requestedType == typeof(ITimePickerControl) || requestedType == typeof(UiStateProbe))
             && definition.TimePickerIntent is null
             && definition.ControlType == UiControlType.TimePicker
             && string.Equals(definition.PropertyName, _propertyName, StringComparison.Ordinal);
@@ -140,6 +140,8 @@ public sealed class TimePickerControlAdapter : IUiControlAdapter
     public object Resolve(Type requestedType, UiControlDefinition definition, IUiControlResolver innerResolver)
     {
         ArgumentNullException.ThrowIfNull(innerResolver);
+        if (requestedType == typeof(UiStateProbe))
+            return innerResolver.ResolveStateRoot(definition, _parts.RootLocator, _parts.LocatorKind, _parts.FallbackToName);
         return new CompositeTimePickerControl(definition, _propertyName, _parts, innerResolver);
     }
 

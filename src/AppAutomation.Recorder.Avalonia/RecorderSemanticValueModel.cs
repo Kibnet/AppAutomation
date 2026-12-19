@@ -359,7 +359,8 @@ internal static class RecorderSemanticValueModel
         string? RepeatedItemKey = null,
         GridHeaderSelector? Header = null,
         string? DisplayText = null,
-        RecorderGridGroupPosition? GroupPosition = null);
+        RecorderGridGroupPosition? GroupPosition = null,
+        bool UnmappedGridColumn = false);
 
     internal sealed record GridValueContext(
         int RowIndex,

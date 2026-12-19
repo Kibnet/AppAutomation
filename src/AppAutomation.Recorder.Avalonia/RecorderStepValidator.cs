@@ -25,6 +25,10 @@ internal sealed class RecorderStepValidator
             return step;
         }
 
+        if (RecorderStateAssertion.IsState(step)
+            && RecorderStateAssertion.ValidateAddress(step, _options.GridAutomation) is { } stateError)
+            return MarkInvalid(step, stateError);
+
         if (step.ActionKind == RecordedActionKind.EditGridCellNumber
             && step.NumericInputText is not null
             && (!step.DoubleValue.HasValue
