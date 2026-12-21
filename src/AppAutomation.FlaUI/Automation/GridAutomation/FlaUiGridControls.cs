@@ -10,6 +10,7 @@ using FlaUI.Core.Conditions;
 using FlaUI.Core.Definitions;
 using FlaUI.Core.Exceptions;
 using FlaUI.Core.Input;
+using Keyboard = AppAutomation.FlaUI.Input.ScopedKeyboard;
 using FlaUI.Core.Patterns;
 using FlaUI.Core.WindowsAPI;
 using CultureInfo = System.Globalization.CultureInfo;
@@ -147,7 +148,7 @@ public sealed partial class FlaUiControlResolver
                     $"Grid column index {columnIndex} was not found in the selected row of grid '{AutomationId}'.");
             TryRead(() =>
             {
-                row.ScrollIntoView();
+                BorrowedWindowScope.Send(row, () => row.ScrollIntoView());
                 return true;
             });
 
@@ -561,7 +562,7 @@ public sealed partial class FlaUiControlResolver
                 {
                     TryRead(() =>
                     {
-                        row.ScrollIntoView();
+                        BorrowedWindowScope.Send(row, () => row.ScrollIntoView());
                         return true;
                     });
                     var cells = TryRead(() => row.Cells) ?? Array.Empty<GridCell>();
@@ -598,7 +599,7 @@ public sealed partial class FlaUiControlResolver
                 {
                     TryRead(() =>
                     {
-                        row.ScrollIntoView();
+                        BorrowedWindowScope.Send(row, () => row.ScrollIntoView());
                         return true;
                     });
                     var cells = TryRead(() => row.Cells) ?? Array.Empty<GridCell>();

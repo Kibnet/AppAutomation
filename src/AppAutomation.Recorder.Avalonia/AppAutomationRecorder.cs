@@ -99,7 +99,8 @@ public static class AppAutomationRecorder
         {
             if (session is RecorderSession recorder)
             {
-                _ = recorder.StopMediaVideoAsync();
+                if (recorder.MethodCapturePaused) recorder.Stop();
+                else _ = recorder.StopMediaVideoAsync();
                 recorder.SetMediaOverlay(null);
             }
             if (OverlayWindows.TryGetValue(owner, out var registeredWindow)

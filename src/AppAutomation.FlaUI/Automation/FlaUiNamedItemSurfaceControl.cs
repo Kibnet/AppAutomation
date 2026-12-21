@@ -41,7 +41,7 @@ public sealed partial class FlaUiControlResolver
                 if (!original.Element.Patterns.ScrollItem.TryGetPattern(out var scroll))
                     throw new InvalidOperationException($"Named item '{itemName}' does not support scrolling into view.");
                 _ = budget.Remaining;
-                scroll.ScrollIntoView();
+                BorrowedWindowScope.Send(original.Element, () => scroll.ScrollIntoView());
             }
 
             Point point = default;

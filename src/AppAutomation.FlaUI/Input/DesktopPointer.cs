@@ -164,7 +164,7 @@ public static class DesktopPointer
             DesktopPointerTargetResolver.EnsureForeground(panel, processId, Check);
             validateForeground(panel);
             Check();
-            panel.Focus();
+            BorrowedWindowScope.Send(panel, () => panel.Focus());
             UiWait.Until(() =>
             {
                 Check();
@@ -189,7 +189,7 @@ public static class DesktopPointer
             Check();
             validateForeground(fresh);
             Check();
-            global::FlaUI.Core.Input.Keyboard.Type(key);
+            ScopedKeyboard.Type(key);
             Check();
             return Task.CompletedTask;
         }, session: session).GetAwaiter().GetResult();
@@ -384,6 +384,8 @@ public static class DesktopPointer
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             session.Dispose();
+            if (session.IsFaulted && BorrowedWindowScope.Current is not null)
+                throw new PointerCleanupException("Cannot confirm pointer cleanup for the recording window.");
             // Keep a disposed tombstone: an in-flight identity lookup or a late raw caller must not
             // recreate an implicit session after disposal. A new explicit RegisterSession may replace it.
         }

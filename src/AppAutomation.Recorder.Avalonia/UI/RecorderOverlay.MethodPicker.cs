@@ -55,7 +55,7 @@ internal sealed partial class RecorderOverlay
         var status = new TextBlock { Text = "Читаю методы выбранного класса…", TextWrapping = TextWrapping.Wrap };
         var hint = new TextBlock
         {
-            Text = "Метод выполнится только при запуске теста.",
+            Text = "Выбор добавит шаг без выполнения. Запустить разрешённый метод можно в списке шагов.",
             Foreground = GetBrush("RecorderMuted"),
             TextWrapping = TextWrapping.Wrap
         };

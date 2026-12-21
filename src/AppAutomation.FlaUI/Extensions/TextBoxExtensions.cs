@@ -1,3 +1,4 @@
+using AppAutomation.FlaUI.Input;
 using FlaUI.Core.AutomationElements;
 
 namespace AppAutomation.FlaUI.Extensions;
@@ -11,7 +12,7 @@ public static class TextBoxExtensions
             throw new TimeoutException($"TextBox [{textBox.AutomationId}] is not enabled.");
         }
 
-        textBox.Text = string.Empty;
-        textBox.Text = value;
+        BorrowedWindowScope.Send(textBox, () => textBox.Text = string.Empty);
+        BorrowedWindowScope.Send(textBox, () => textBox.Text = value);
     }
 }

@@ -9,6 +9,7 @@ using FlaUI.Core.Conditions;
 using FlaUI.Core.Definitions;
 using FlaUI.Core.Exceptions;
 using FlaUI.Core.Input;
+using Keyboard = AppAutomation.FlaUI.Input.ScopedKeyboard;
 using FlaUI.Core.Patterns;
 using FlaUI.Core.WindowsAPI;
 using CultureInfo = System.Globalization.CultureInfo;
@@ -2158,7 +2159,7 @@ public sealed partial class FlaUiControlResolver
                 if (TryRead(() => row.Element.Patterns.SelectionItem.PatternOrDefault) is { } selection
                     && !TryRead(() => selection.IsSelected.ValueOrDefault))
                 {
-                    selection.Select();
+                    BorrowedWindowScope.Send(row.Element, () => selection.Select());
                     target = ResolveCell();
                 }
                 TryFocus(target);
@@ -2625,7 +2626,11 @@ public sealed partial class FlaUiControlResolver
                     if (row is not null && !TryRead(() => row.Patterns.SelectionItem.Pattern.IsSelected.Value))
                     {
                         _ = RemainingGridMilliseconds(stopwatch, timeoutMs);
-                        TryRead(() => { row.Patterns.SelectionItem.Pattern.Select(); return true; });
+                        TryRead(() =>
+                        {
+                            BorrowedWindowScope.Send(row, () => row.Patterns.SelectionItem.Pattern.Select());
+                            return true;
+                        });
                     }
                     if (profile is null) PrepareForPhysicalGridInput(target);
                     else PrepareForPhysicalInput(target, _searchRoot, profile);
@@ -2965,7 +2970,7 @@ public sealed partial class FlaUiControlResolver
 
                     return TryRead(() =>
                     {
-                        candidate.Patterns.SelectionItem.Pattern.Select();
+                        BorrowedWindowScope.Send(candidate, () => candidate.Patterns.SelectionItem.Pattern.Select());
                         return true;
                     });
                 },
@@ -2973,7 +2978,7 @@ public sealed partial class FlaUiControlResolver
                 {
                     _ = TryRead(() =>
                     {
-                        _searchRoot.SetForeground();
+                        if (BorrowedWindowScope.Current is null) _searchRoot.SetForeground();
                         return true;
                     });
                     DesktopPointer.ClickFallback(candidate, "grid popup candidate fallback");
@@ -3015,7 +3020,7 @@ public sealed partial class FlaUiControlResolver
                     try
                     {
                         _ = RemainingGridMilliseconds(stopwatch, request.TimeoutMs);
-                        spinner.AsSpinner().Value = number;
+                        BorrowedWindowScope.Send(spinner, () => spinner.AsSpinner().Value = number);
                         if (explicitInput is null
                             || GridEditorTextMatchesRequest(TryRead(() => explicitInput.AsTextBox().Text), request))
                             return;
@@ -3587,7 +3592,7 @@ public sealed partial class FlaUiControlResolver
 
             var processRoots = TryRead(() => desktop.FindAllChildren(factory => factory.ByProcessId(processId)))
                 ?? Array.Empty<AutomationElement>();
-            foreach (var root in processRoots)
+            foreach (var root in BorrowedWindowScope.Roots(processRoots))
             {
                 if (root is null || !TryRead(() => root.IsAvailable))
                 {
@@ -3939,9 +3944,9 @@ public sealed partial class FlaUiControlResolver
                     return false;
                 }
 
-                scroll.Scroll(
+                BorrowedWindowScope.Send(_searchRoot, () => scroll.Scroll(
                     forward ? ScrollAmount.LargeIncrement : ScrollAmount.LargeDecrement,
-                    ScrollAmount.NoAmount);
+                    ScrollAmount.NoAmount));
                 return true;
             });
             bool MoveWithScrollBarButton(bool forward) => TryRead(() =>
@@ -3966,7 +3971,7 @@ public sealed partial class FlaUiControlResolver
                 if (allowUserInput)
                     new FlaUiButtonControl(button.AsButton()).Invoke();
                 else if (button.Patterns.Invoke.PatternOrDefault is { } invoke)
-                    invoke.Invoke();
+                    BorrowedWindowScope.Send(button, () => invoke.Invoke());
                 else
                     return false;
                 return true;
@@ -4011,7 +4016,7 @@ public sealed partial class FlaUiControlResolver
                     .ToArray();
                 if (pageButtons.Length == 1)
                 {
-                    pageButtons[0].Patterns.Invoke.Pattern.Invoke();
+                    BorrowedWindowScope.Send(pageButtons[0], () => pageButtons[0].Patterns.Invoke.Pattern.Invoke());
                     return true;
                 }
 
@@ -4495,7 +4500,7 @@ public sealed partial class FlaUiControlResolver
                 var minimum = TryRead(() => scroll.RangeValuePattern.Minimum.ValueOrDefault);
                 var moved = TryRead(() =>
                 {
-                    scroll.RangeValuePattern.SetValue(minimum);
+                    BorrowedWindowScope.Send(scroll.Root!, () => scroll.RangeValuePattern.SetValue(minimum));
                     return true;
                 });
                 if (moved
@@ -4526,8 +4531,8 @@ public sealed partial class FlaUiControlResolver
                     if (refreshedRange is not null
                         && TryRead(() =>
                         {
-                            refreshedRange.SetValue(
-                                TryRead(() => refreshedRange.Minimum.ValueOrDefault));
+                            var minimum = TryRead(() => refreshedRange.Minimum.ValueOrDefault);
+                            BorrowedWindowScope.Send(refreshedScroll.Root!, () => refreshedRange.SetValue(minimum));
                             return true;
                         })
                         && WaitForGridScrollProgress(
@@ -4647,7 +4652,7 @@ public sealed partial class FlaUiControlResolver
                     changed = current > minimum
                         && TryRead(() =>
                         {
-                            scroll.RangeValuePattern.SetValue(minimum);
+                            BorrowedWindowScope.Send(scroll.Root!, () => scroll.RangeValuePattern.SetValue(minimum));
                             return true;
                         })
                         && WaitForGridScrollProgress(
@@ -4851,7 +4856,7 @@ public sealed partial class FlaUiControlResolver
             var next = Math.Min(maximum, current + increment);
             var moved = TryRead(() =>
             {
-                rangeValue.SetValue(next);
+                BorrowedWindowScope.Send(_searchRoot, () => rangeValue.SetValue(next));
                 return true;
             });
             if (!moved)
@@ -4932,7 +4937,7 @@ public sealed partial class FlaUiControlResolver
             {
                 restored = TryRead(() =>
                 {
-                    scroll.ScrollPattern.SetScrollPercent(-1, scrollPercent);
+                    BorrowedWindowScope.Send(scroll.Root!, () => scroll.ScrollPattern.SetScrollPercent(-1, scrollPercent));
                     return true;
                 });
             }
@@ -4940,7 +4945,7 @@ public sealed partial class FlaUiControlResolver
             {
                 restored = TryRead(() =>
                 {
-                    scroll.RangeValuePattern.SetValue(rangeValue);
+                    BorrowedWindowScope.Send(scroll.Root!, () => scroll.RangeValuePattern.SetValue(rangeValue));
                     return true;
                 });
             }
@@ -5167,7 +5172,7 @@ public sealed partial class FlaUiControlResolver
             if (typedButton.Patterns.Invoke.IsSupported)
             {
                 // An Invoke failure may follow delivery. Do not replay it as wheel/keyboard input.
-                typedButton.Invoke();
+                BorrowedWindowScope.Send(typedButton, () => typedButton.Invoke());
             }
             else
             {
@@ -5240,11 +5245,8 @@ public sealed partial class FlaUiControlResolver
                 var packedPoint = new IntPtr(
                     (screenPoint.X & 0xFFFF) | ((screenPoint.Y & 0xFFFF) << 16));
                 var wheelDelta = wheelNotches * 120;
-                SendMessage(
-                    windowHandle,
-                    WindowMessageMouseWheel,
-                    new IntPtr(wheelDelta << 16),
-                    packedPoint);
+                BorrowedWindowScope.Send(() => SendMessage(windowHandle, WindowMessageMouseWheel,
+                    new IntPtr(wheelDelta << 16), packedPoint), windowHandle);
                 return true;
             });
         }
@@ -5262,7 +5264,7 @@ public sealed partial class FlaUiControlResolver
             {
                 if (target.Element.Patterns.SelectionItem.IsSupported)
                 {
-                    target.Element.Patterns.SelectionItem.Pattern.Select();
+                    BorrowedWindowScope.Send(target.Element, () => target.Element.Patterns.SelectionItem.Pattern.Select());
                 }
 
                 DesktopPointer.ClickPrepared(() => target.Element, PrepareForPhysicalGridInput);
@@ -5303,7 +5305,7 @@ public sealed partial class FlaUiControlResolver
 
             return TryRead(() =>
             {
-                scroll.Scroll(ScrollAmount.NoAmount, ScrollAmount.LargeDecrement);
+                BorrowedWindowScope.Send(() => scroll.Scroll(ScrollAmount.NoAmount, ScrollAmount.LargeDecrement));
                 return true;
             });
         }
@@ -5320,7 +5322,7 @@ public sealed partial class FlaUiControlResolver
             var previous = TryRead(() => scroll.VerticalScrollPercent.ValueOrDefault);
             var absoluteResetRequested = previous > 0 && TryRead(() =>
             {
-                scroll.SetScrollPercent(-1, 0);
+                BorrowedWindowScope.Send(() => scroll.SetScrollPercent(-1, 0));
                 return true;
             });
             while (previous > 0 && stopwatch.ElapsedMilliseconds < deadline)
@@ -5361,7 +5363,7 @@ public sealed partial class FlaUiControlResolver
             var previous = TryRead(() => scroll.HorizontalScrollPercent.ValueOrDefault);
             var absoluteResetRequested = previous > 0 && TryRead(() =>
             {
-                scroll.SetScrollPercent(0, -1);
+                BorrowedWindowScope.Send(() => scroll.SetScrollPercent(0, -1));
                 return true;
             });
             while (previous > 0 && stopwatch.ElapsedMilliseconds < deadline)
@@ -5370,7 +5372,7 @@ public sealed partial class FlaUiControlResolver
                 {
                     var moved = TryRead(() =>
                     {
-                        scroll.Scroll(ScrollAmount.LargeDecrement, ScrollAmount.NoAmount);
+                        BorrowedWindowScope.Send(() => scroll.Scroll(ScrollAmount.LargeDecrement, ScrollAmount.NoAmount));
                         return true;
                     });
                     if (!moved)
@@ -5408,7 +5410,7 @@ public sealed partial class FlaUiControlResolver
 
             var scrolled = TryRead(() =>
             {
-                scroll.Scroll(ScrollAmount.NoAmount, ScrollAmount.LargeIncrement);
+                BorrowedWindowScope.Send(() => scroll.Scroll(ScrollAmount.NoAmount, ScrollAmount.LargeIncrement));
                 return true;
             });
             if (!scrolled)
@@ -5794,7 +5796,7 @@ public sealed partial class FlaUiControlResolver
         {
             if (element.Patterns.ScrollItem.IsSupported)
             {
-                element.Patterns.ScrollItem.Pattern.ScrollIntoView();
+                BorrowedWindowScope.Send(element, () => element.Patterns.ScrollItem.Pattern.ScrollIntoView());
             }
         }
         catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
@@ -5857,16 +5859,16 @@ public sealed partial class FlaUiControlResolver
             var issued = !double.IsNaN(requested) && Math.Abs(requested - previous) > 0.01
                 ? TryRead(() =>
                 {
-                    scroll.SetScrollPercent(-1, requested);
+                    BorrowedWindowScope.Send(ancestor, () => scroll.SetScrollPercent(-1, requested));
                     return true;
                 })
                 : TryRead(() =>
                 {
-                    scroll.Scroll(
+                    BorrowedWindowScope.Send(ancestor, () => scroll.Scroll(
                         ScrollAmount.NoAmount,
                         bounds.Top >= viewport.Bottom || fullyVisible && bounds.Bottom > viewport.Bottom
                             ? ScrollAmount.LargeIncrement
-                            : ScrollAmount.LargeDecrement);
+                            : ScrollAmount.LargeDecrement));
                     return true;
                 });
             if (!issued)
@@ -5907,7 +5909,7 @@ public sealed partial class FlaUiControlResolver
         profile?.Mark("prepare-set-foreground");
         _ = TryRead(() =>
         {
-            (window ?? fallbackWindow ?? target).SetForeground();
+            if (BorrowedWindowScope.Current is null) (window ?? fallbackWindow ?? target).SetForeground();
             return true;
         });
         if (window is not null)
@@ -5929,7 +5931,7 @@ public sealed partial class FlaUiControlResolver
     {
         try
         {
-            element.Focus();
+            BorrowedWindowScope.Send(element, () => element.Focus());
         }
         catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
         {

@@ -79,7 +79,7 @@ public sealed partial class FlaUiControlResolver
                 if (current.ContainsKey(key)) continue;
                 var item = ResolveSelectableRow(key, target);
                 _ = budget.Remaining;
-                if (!item.IsSelected.Value) item.AddToSelection();
+                if (!item.IsSelected.Value) BorrowedWindowScope.Send(root, item.AddToSelection);
             }
 
             // Adding can recreate selection peers. Read from the container again before each removal.
@@ -87,7 +87,8 @@ public sealed partial class FlaUiControlResolver
             {
                 if (!ReadCurrent().TryGetValue(key, out var extra)) continue;
                 _ = budget.Remaining;
-                RequireSelectionItem(extra.Element, root, allowVirtualized: true).RemoveFromSelection();
+                var item = RequireSelectionItem(extra.Element, root, allowVirtualized: true);
+                BorrowedWindowScope.Send(root, item.RemoveFromSelection);
             }
             return true;
 

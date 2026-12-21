@@ -717,6 +717,8 @@ dotnet run --project sample/DotnetDebug.Avalonia/DotnetDebug.Avalonia.csproj -c 
 
 Sample сохраняет scenario-методы в `sample/DotnetDebug.AppAutomation.Authoring/Recorded`, а generated Page controls — рядом с исходным Page. Overlay позволяет запускать и останавливать запись, сохранять канонические partials, экспортировать сценарии в другую директорию, просматривать и править session-level step journal и сразу видеть либо последний AppAutomation DSL-вызов, либо диагностику, почему конкретный шаг остался warning-only или invalid.
 
+Во время записи выбранный метод можно [выполнить в уже открытом клиенте](docs/appautomation/recorder-live-method.md) кнопкой **▶ Выполнить**. Нужен подключённый локальный исполнитель Windows. Само добавление по-прежнему ничего не запускает.
+
 Кастомный assertion capture можно подключить без форка recorder-а:
 
 ```csharp

@@ -45,6 +45,11 @@ internal sealed partial class RecorderSession
         if (MethodCallBlockedReason is { } blocked)
             return Task.FromResult(new AuthoringMethodCatalog(string.Empty, [], blocked));
 
+        return ReadCurrentMethodCatalogAsync(cancellationToken);
+    }
+
+    private Task<AuthoringMethodCatalog> ReadCurrentMethodCatalogAsync(CancellationToken cancellationToken)
+    {
         var target = _scenarioTarget.Selected is { } destination
             ? new RecorderScenarioSaveContext(destination, _scenarioTarget.Name, _scenarioTarget.DraftIdentity)
             : null;
@@ -55,46 +60,22 @@ internal sealed partial class RecorderSession
     {
         error = MethodCallBlockedReason;
         if (error is not null) return false;
-        if (target != MethodCallTarget)
-        {
-            error = "Назначение сценария изменилось. Откройте список методов ещё раз.";
-            return false;
-        }
-
         if (choice.Reference is not { IsWellFormed: true })
         {
             error = "Не удалось подтвердить выбранный метод.";
             return false;
         }
 
-        if (_pointerGestures.IsActive || _pendingGridSelection is not null || _gridSortPress is not null
-            || HasUnconfirmedGridSort() || _pendingTimePicker is not null || _pendingContextMenuOwner is not null
-            || _pendingSingleSelectStep is not null || _pendingColorPickerStep is not null
-            || (_pendingTextBox is { } input && _stepFactory.ShouldRetainPendingTextForCompositeSelection(input))
-            || _presenterTimeTransaction is { ConfirmRequested: false })
+        if (target != MethodCallTarget || !MatchesMethodDestination(choice.Reference))
         {
-            error = "Сначала завершите текущее действие в приложении.";
+            error = "Назначение сценария изменилось. Откройте список методов ещё раз.";
             return false;
         }
 
         _persistence.SuspendAutosave();
         try
         {
-            if (_state == RecorderSessionState.Recording)
-            {
-                // Preserve pending gestures; only flush changes that the normal recorder can already commit.
-                FlushConfirmedPresenterTime();
-                if (_presenterTimeTransaction is { ConfirmRequested: true })
-                {
-                    error = "Дождитесь подтверждения предыдущего действия.";
-                    return false;
-                }
-                FlushPendingText();
-                FlushPendingSlider();
-                FlushPendingSpinner();
-                CommitPendingCatalogGridEdit();
-            }
-
+            if (!TryCompleteInputBeforeMethod(out error)) return false;
             var step = new RecordedStep(RecordedActionKind.CallMethod, TargetControl: null,
                 StepId: Guid.NewGuid(), LastValidationAt: DateTimeOffset.UtcNow)
             {
@@ -113,5 +94,47 @@ internal sealed partial class RecorderSession
         {
             _persistence.ResumeAutosave();
         }
+    }
+
+    private bool MatchesMethodDestination(RecordedMethodReference method)
+    {
+        if (SelectedScenarioDestination is { } target)
+        {
+            var type = $"{target.ScenarioNamespace}.{target.ScenarioClassName}";
+            return method.ScenarioType == (target.GenericArity == 0 ? type : $"{type}`{target.GenericArity}");
+        }
+        if (IsScenarioSelectionEnabled) return false;
+        // A fixed destination has no arity until the catalog binds the unique partial class.
+        return _options.ScenarioNamespace is null || _options.ScenarioClassName is null ||
+            method.ScenarioType.Split('`')[0] == $"{_options.ScenarioNamespace}.{_options.ScenarioClassName}";
+    }
+
+    private bool TryCompleteInputBeforeMethod(out string? error)
+    {
+        error = null;
+        if (_pointerGestures.IsActive || _pendingGridSelection is not null || _gridSortPress is not null
+            || HasUnconfirmedGridSort() || _pendingTimePicker is not null || _pendingContextMenuOwner is not null
+            || _pendingSingleSelectStep is not null || _pendingColorPickerStep is not null
+            || (_pendingTextBox is { } input && _stepFactory.ShouldRetainPendingTextForCompositeSelection(input))
+            || _presenterTimeTransaction is { ConfirmRequested: false })
+        {
+            error = "Сначала завершите текущее действие в приложении.";
+            return false;
+        }
+
+        if (_state == RecorderSessionState.Recording)
+        {
+            FlushConfirmedPresenterTime();
+            if (_presenterTimeTransaction is { ConfirmRequested: true })
+            {
+                error = "Дождитесь подтверждения предыдущего действия.";
+                return false;
+            }
+            FlushPendingText();
+            FlushPendingSlider();
+            FlushPendingSpinner();
+            CommitPendingCatalogGridEdit();
+        }
+        return true;
     }
 }

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows7.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../DotnetDebug.AppAutomation.Authoring/DotnetDebug.AppAutomation.Authoring.csproj" />
+    <ProjectReference Include="../../src/AppAutomation.FlaUI/AppAutomation.FlaUI.csproj" />
+    <Compile Include="../DotnetDebug.AppAutomation.FlaUI.Tests/Tests/MainWindowFlaUiPageFactory.cs" Link="MainWindowFlaUiPageFactory.cs" />
+  </ItemGroup>
+</Project>

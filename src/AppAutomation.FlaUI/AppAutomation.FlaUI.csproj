@@ -12,6 +12,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <None Update="build/RecorderMethodInputs.targets" Pack="true" PackagePath="tools/" />
     <PackageReference Include="FlaUI.Core" />
     <PackageReference Include="FlaUI.UIA3" />
   </ItemGroup>

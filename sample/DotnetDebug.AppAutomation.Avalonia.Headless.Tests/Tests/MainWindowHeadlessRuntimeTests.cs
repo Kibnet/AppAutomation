@@ -47,6 +47,47 @@ public sealed class MainWindowHeadlessRuntimeTests : MainWindowScenariosBase<Mai
 
     [Test]
     [NotInParallel("DesktopUi")]
+    public async Task RecorderMethodFindsInheritedHelperAndReusesOpenPage()
+    {
+        var directory = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..",
+            "DotnetDebug.AppAutomation.Authoring"));
+        var initial = Page.HistoryList.Items.Count;
+        var preview = HeadlessRuntime.Dispatch(() =>
+        {
+            var window = Session.Inner.MainWindow;
+            using var recorder = new RecorderSession(window, new AppAutomationRecorderOptions
+            {
+                ShowOverlay = false, AuthoringProjectDirectory = directory,
+                ScenarioName = "TryLiveMethod", ScenarioClassName = "MainWindowScenariosBase",
+                ScenarioNamespace = "DotnetDebug.AppAutomation.Authoring.Tests.UIAutomationTests",
+                PageNamespace = "DotnetDebug.AppAutomation.Authoring.Pages", PageClassName = "MainWindowPage"
+            });
+            var catalog = recorder.ReadMethodChoicesAsync(CancellationToken.None).GetAwaiter().GetResult();
+            var choice = catalog.Choices.SingleOrDefault(item => item.Name == nameof(CalculateExample))
+                ?? throw new InvalidOperationException(catalog.Error ?? catalog.ReferenceWarning ?? "Missing helper.");
+            if (!recorder.TryAppendMethodCall(recorder.MethodCallTarget, choice, out var error))
+                throw new InvalidOperationException(error);
+            return (Code: recorder.ExportPreview(), choice.Reference);
+        });
+        await Assert.That(preview.Reference.ScenarioType).IsEqualTo(typeof(MainWindowScenariosBase<>).FullName);
+        await Assert.That(preview.Reference.DeclaringType).IsEqualTo(
+            "global::DotnetDebug.AppAutomation.Authoring.Tests.UIAutomationTests.MainWindowScenariosBase<TSession>");
+        await Assert.That(preview.Code.Trim()).IsEqualTo("CalculateExample();");
+        await Assert.That(Page.HistoryList.Items.Count).IsEqualTo(initial);
+
+        var scenario = new MainWindowHeadlessRuntimeTests();
+        await scenario.WithBorrowedPageAsync(Session, Page, () =>
+        {
+            scenario.CalculateExample();
+            return Task.CompletedTask;
+        });
+        await Assert.That(() => scenario.Page).Throws<InvalidOperationException>();
+        await Assert.That(Page.HistoryList.Items.Count).IsEqualTo(initial + 1);
+        await Assert.That(Page.ResultText.Text).IsEqualTo("GCD = 6");
+    }
+
+    [Test]
+    [NotInParallel("DesktopUi")]
     public async Task RecorderCheck_RemembersReadOnlyServerSearchGridCell()
     {
         var row = GridRowSelector.ByCell("Key", "ARM-01");

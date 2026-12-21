@@ -94,7 +94,7 @@ public sealed partial class FlaUiControlResolver
                 if (header is not null && !HasArea(Bounds(header)) && header.Patterns.ScrollItem.TryGetPattern(out var scroll))
                 {
                     _ = budget.Remaining;
-                    scroll.ScrollIntoView();
+                    BorrowedWindowScope.Send(header, () => scroll.ScrollIntoView());
                 }
                 header = FindHeader();
                 if (header is null || !HasArea(Bounds(header)))

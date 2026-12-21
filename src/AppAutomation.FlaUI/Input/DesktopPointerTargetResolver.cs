@@ -47,6 +47,7 @@ internal readonly record struct DesktopPointerTarget(Point Point, int ProcessId,
     private void ValidateOwner(Point point, bool requireSameWindow)
     {
         var hitWindow = WindowsPointerBackend.WindowAt(point);
+        BorrowedWindowScope.Current?.Verify(hitWindow);
         if (!WindowsPointerBackend.ForegroundBelongsTo(ProcessId)
             || WindowsPointerBackend.WindowProcess(hitWindow) != ProcessId
             || (requireSameWindow && WindowsPointerBackend.RootWindow(hitWindow) != WindowsPointerBackend.RootWindow(Window)))
@@ -106,6 +107,7 @@ internal static class DesktopPointerTargetResolver
         CheckProcess(element, expectedProcessId);
         profile?.Mark("find-window-first");
         var window = FindWindow(element);
+        BorrowedWindowScope.Current?.Verify(window);
         if (allowPreparation)
         {
             // Activating an already visible owned popup can dismiss its Flyout. Keep the existing
@@ -131,7 +133,7 @@ internal static class DesktopPointerTargetResolver
             {
                 profile?.Mark("scroll-into-view");
                 check?.Invoke();
-                element.Patterns.ScrollItem.Pattern.ScrollIntoView();
+                BorrowedWindowScope.Send(() => element.Patterns.ScrollItem.Pattern.ScrollIntoView(), window);
             }
             if (checkBeforePreparation && foregroundReadyForProbe && !element.IsOffscreen)
             {
@@ -189,6 +191,7 @@ internal static class DesktopPointerTargetResolver
         if (runtimeId == null || runtimeId.Length == 0) throw new InvalidOperationException("The pointer target has no stable native runtime ID.");
         profile?.Mark("find-window-final");
         var finalWindow = FindWindow(element);
+        BorrowedWindowScope.Current?.Verify(finalWindow);
         profile?.Mark("target-metadata");
         var target = new DesktopPointerTarget(point, process, finalWindow, element.Properties.AutomationId.ValueOrDefault ?? "",
             runtimeId.ToArray(), requireEnabled, rejectInteractiveDescendantHit);

@@ -64,7 +64,8 @@ internal sealed partial class RecorderSession :
     private readonly Func<Control?> _validationRootProvider;
     private readonly CancellationTokenSource _lifetimeCancellation = new();
 
-    private RecorderSessionState _state;
+    // Capture handlers stay inactive while the public recording session remains open.
+    private RecorderSessionState _state => MethodCapturePaused ? RecorderSessionState.Off : State;
     private bool _handlingHotkeyCommand;
     private TextBox? _pendingTextBox;
     private string? _pendingTextValue;
@@ -125,7 +126,8 @@ internal sealed partial class RecorderSession :
         Func<IReadOnlyList<RecordedStep>, string?, CancellationToken, Task<RecorderSaveResult>>? saveOperation = null,
         Func<IReadOnlyList<RecordedStep>, string?, CancellationToken, Task<RecorderSaveResult>>? autosaveOperation = null,
         RecorderHotkeySettings? initialHotkeySettings = null,
-        RecorderHotkeySettingsStore? hotkeySettingsStore = null)
+        RecorderHotkeySettingsStore? hotkeySettingsStore = null,
+        IRecorderMethodRunner? methodRunner = null)
     {
         _window = window ?? throw new ArgumentNullException(nameof(window));
         _options = options ?? throw new ArgumentNullException(nameof(options));
@@ -203,6 +205,9 @@ internal sealed partial class RecorderSession :
         {
             _scenarioDiscoveryTask = DiscoverScenarioDestinationsAsync();
         }
+        _methodRunner = methodRunner ?? (options.MethodRunner is { } config
+            ? new LocalMethodRunner(config, options.AuthoringProjectDirectory) : null);
+        if (_methodRunner is not null) MethodRegistration = LoadMethodRegistrationAsync(_methodRunner);
     }
 
     private static RecorderHotkeySettings LoadEffectiveHotkeySettings(
@@ -240,7 +245,7 @@ internal sealed partial class RecorderSession :
 
     internal event EventHandler? HotkeysChanged;
 
-    public RecorderSessionState State => _state;
+    public RecorderSessionState State { get; private set; }
 
     public int StepCount => Steps.Count;
 
@@ -266,11 +271,11 @@ internal sealed partial class RecorderSession :
 
     public RecorderValidationStatus LatestValidationStatus { get; private set; } = RecorderValidationStatus.Valid;
 
-    public bool IsBusy => _persistence.IsBusy
+    public bool IsBusy => MethodCapturePaused || _persistence.IsBusy
         || _copiedValueCommitTask is not null
         || _isRestoringAutosave;
 
-    public string BusyDescription => _persistence.IsBusy ? _persistence.BusyDescription
+    public string BusyDescription => MethodCapturePaused ? "Пауза" : _persistence.IsBusy ? _persistence.BusyDescription
         : _copiedValueCommitTask is not null ? "Copy value..."
         : _isRestoringAutosave ? "Restoring autosave..."
         : string.Empty;
@@ -359,6 +364,7 @@ internal sealed partial class RecorderSession :
 
     public void Start()
     {
+        if (MethodCapturePaused || _isDisposed) return;
         if (!CanStartRecording)
         {
             SetStatus(
@@ -373,7 +379,9 @@ internal sealed partial class RecorderSession :
             _scenarioTarget.PrepareRecording();
         }
 
-        _state = RecorderSessionState.Recording;
+        State = RecorderSessionState.Recording;
+        ResetMethodStatus();
+        _awaitingManualInput = false;
         _gridSortPress = null;
         _confirmedGridSortTail = null;
         ResetNamedItemPresses();
@@ -397,6 +405,7 @@ internal sealed partial class RecorderSession :
 
     public void Stop()
     {
+        CancelMethodRun();
         if (_copiedValueCommitTask is not null)
         {
             SetStatus("Wait for the clipboard copy to finish before stopping recording.", RecorderValidationStatus.Warning);
@@ -421,7 +430,8 @@ internal sealed partial class RecorderSession :
         _completedGeneratedValueInput = null;
         _completedGeneratedValueText = null;
         _lastSpatialCaptureTarget = null;
-        _state = RecorderSessionState.Off;
+        State = RecorderSessionState.Off;
+        ResetMethodStatus();
         _gridSortPress = null;
         ResetNamedItemPresses();
         _ = StopMediaVideoAsync();
@@ -430,6 +440,7 @@ internal sealed partial class RecorderSession :
 
     public void Clear()
     {
+        if (MethodCapturePaused) return;
         if (_copiedValueCommitTask is not null)
         {
             SetStatus("Wait for the clipboard copy to finish before clearing recorded steps.", RecorderValidationStatus.Warning);
@@ -624,6 +635,7 @@ internal sealed partial class RecorderSession :
 
     public void RemoveStep(Guid stepId)
     {
+        if (MethodCapturePaused) return;
         var index = _journal.IndexOf(stepId);
         if (index < 0)
         {
@@ -644,6 +656,7 @@ internal sealed partial class RecorderSession :
 
     public void SetStepIgnored(Guid stepId, bool isIgnored)
     {
+        if (MethodCapturePaused) return;
         var index = _journal.IndexOf(stepId);
         if (index < 0)
         {
@@ -667,6 +680,7 @@ internal sealed partial class RecorderSession :
 
     public bool RetryStepValidation(Guid stepId)
     {
+        if (MethodCapturePaused) return false;
         var index = _journal.IndexOf(stepId);
         if (index < 0 || Steps[index].ActionKind == RecordedActionKind.CallMethod)
         {
@@ -1980,6 +1994,7 @@ internal sealed partial class RecorderSession :
 
     private void OnPointerMoved(object? sender, PointerEventArgs e)
     {
+        if (MethodCapturePaused) return;
         ObserveGridSortMovement(e);
         var source = e.Source as Control;
         _lastHoveredControl = ResolveInteractionOwner(source);
@@ -2048,6 +2063,7 @@ internal sealed partial class RecorderSession :
 
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
+        if (MethodCapturePaused) return;
         if (_targetSelectionMode != RecorderTargetSelectionMode.None
             && e.Key == Key.Escape)
         {
@@ -2158,6 +2174,7 @@ internal sealed partial class RecorderSession :
 
     private void HandleRecorderCommand(RecorderCommandKind command)
     {
+        if (MethodCapturePaused) return;
         var focused = GetFocusedWindowControl();
         LogRecorderDiagnostic(
             RecorderDiagnosticsEventIds.CommandHandled,
@@ -2251,8 +2268,7 @@ internal sealed partial class RecorderSession :
 
     private void OnButtonClick(object? sender, RoutedEventArgs e)
     {
-        if (_state == RecorderSessionState.Recording
-            && _handledButtonClickEvents.TryGetValue(e, out _))
+        if (_awaitingManualInput || _handledButtonClickEvents.TryGetValue(e, out _))
         {
             return;
         }
@@ -2360,7 +2376,7 @@ internal sealed partial class RecorderSession :
 
     private void OnMenuItemClick(object? sender, RoutedEventArgs e)
     {
-        if (_state != RecorderSessionState.Recording
+        if (_state != RecorderSessionState.Recording || _awaitingManualInput
             || e.Source is not MenuItem { Items.Count: 0 } item
             || ReferenceEquals(_lastMenuItemClickEvent, e))
         {
@@ -4797,6 +4813,7 @@ internal sealed partial class RecorderSession :
         Guid? replaceAdjacent = null,
         bool useCapturedSelectorValidation = false)
     {
+        if (MethodCapturePaused) return false;
         if (!result.Success || result.Step is null)
         {
             if (!string.IsNullOrWhiteSpace(result.Message))
@@ -5181,7 +5198,7 @@ internal sealed partial class RecorderSession :
         IReadOnlyList<RecorderRuntimeValidationFinding> findings,
         string? message)
     {
-        if (!_hasConfiguredLogger && !_diagnosticWriter.IsEnabled)
+        if (MethodCapturePaused || (!_hasConfiguredLogger && !_diagnosticWriter.IsEnabled))
         {
             return;
         }
@@ -5749,6 +5766,7 @@ internal sealed partial class RecorderSession :
 
     private void RegisterPointerInput(Control? control)
     {
+        _awaitingManualInput = false;
         CommitPendingCatalogGridEditIfSwitchingTo(control);
         BeginNewCompositeInteraction(control);
         UpdatePendingGridCellContext(control);
@@ -5757,6 +5775,7 @@ internal sealed partial class RecorderSession :
 
     private void RegisterKeyboardInput(Control control)
     {
+        _awaitingManualInput = false;
         CommitPendingCatalogGridEditIfSwitchingTo(control);
         BeginNewCompositeInteraction(control);
         UpdatePendingGridCellContext(control);
@@ -5800,6 +5819,7 @@ internal sealed partial class RecorderSession :
 
     private bool WasRecentlyTriggeredByUser(Control control)
     {
+        if (_awaitingManualInput) return false;
         if (_pointerGestures.WasRecentlyTriggeredByUser(control, RecentInputWindow, AreRelated))
         {
             return true;
@@ -6015,6 +6035,7 @@ internal sealed partial class RecorderSession :
         Func<CancellationToken, Task<RecorderSaveResult>> operation,
         CancellationToken cancellationToken)
     {
+        if (MethodCapturePaused) return Task.FromResult(RecorderSaveResult.Failed("Сначала завершите выполнение метода."));
         lock (_persistence.SyncRoot)
         {
             if (_copiedValueCommitTask is not null)

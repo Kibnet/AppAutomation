@@ -1,9 +1,9 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
+using AppAutomation.Abstractions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -21,6 +21,22 @@ internal sealed class AuthoringMethodProject
 {
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    internal static void VerifyRunInputs(IEnumerable<string> inputs, string configuration, CancellationToken token)
+    {
+        var known = inputs.ToHashSet(PathComparer);
+        foreach (var file in known.Where(path => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)))
+        {
+            var project = ReadProjectInputs(file, token);
+            var sources = InventorySources(project.Directory, token);
+            var framework = GetProperty(project.PropertyGroups, "TargetFramework")
+                ?? throw new InvalidDataException("A single target framework is required.");
+            var values = EvaluateProperties(project, configuration, framework);
+            var files = ReadCompileItems(project, values, sources.Files);
+            if (!known.IsSupersetOf(project.BuildFiles) || !known.IsSupersetOf(files.Keys))
+                throw new InvalidDataException("The project input set changed. Rebuild the method host.");
+        }
+    }
     private static readonly string[] CompilerProperties =
     [
         "AssemblyName", "Configurations", "DefineConstants", "DisableDiagnosticTracing", "DisableImplicitConfigurationDefines",
@@ -101,9 +117,7 @@ internal sealed class AuthoringMethodProject
             variants.Add(new(configuration, compilation, parse, files.GetValueOrDefault(scenarioFile), warnings));
         }
 
-        var projectPath = OperatingSystem.IsWindows() ? projects[0].ToUpperInvariant() : projects[0];
-        var projectKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(projectPath)));
-        return (variants, projectKey);
+        return (variants, RecorderRunManifest.ProjectKey(projects[0]));
     }
 
     private static Dictionary<string, string> EvaluateProperties(ProjectInputs project, string configuration, string framework)

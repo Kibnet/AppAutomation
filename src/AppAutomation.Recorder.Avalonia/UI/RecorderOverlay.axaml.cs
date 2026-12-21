@@ -1633,7 +1633,7 @@ internal sealed partial class RecorderOverlay : UserControl
         var isBusy = _sessionDetails?.IsBusy == true;
         if (_recordButton is not null)
         {
-            _recordButton.IsEnabled = !isBusy
+            _recordButton.IsEnabled = (_session is RecorderSession { MethodCapturePaused: true, State: RecorderSessionState.Recording }) || !isBusy
                 && (_session.State == RecorderSessionState.Recording
                     || _scenarioSelectionDetails?.CanStartRecording != false);
         }
@@ -2000,9 +2000,11 @@ internal sealed partial class RecorderOverlay : UserControl
                 toolTip: "Edit recorded step"));
         }
 
+        var methodControls = _session is RecorderSession runner && runner.IsMethodCall(entry.StepId)
+            ? CreateMethodExecutionControls(runner, entry.StepId, actions) : null;
         actions.Children.Add(CreateActionButton("Remove", entry.StepId, OnRemoveStepClick, isEnabled: !(_sessionDetails?.IsBusy ?? false)));
         actions.Children.Add(CreateActionButton(entry.IsIgnored ? "Restore" : "Ignore", entry.StepId, OnIgnoreStepClick, isEnabled: !(_sessionDetails?.IsBusy ?? false)));
-        if (_session is not RecorderSession methodSession || !methodSession.IsMethodCall(entry.StepId))
+        if (methodControls is null)
             actions.Children.Add(CreateActionButton("Retry", entry.StepId, OnRetryStepClick, isEnabled: !(_sessionDetails?.IsBusy ?? false)));
         actions.Children.Add(CreateActionButton("Copy", entry.StepId, OnCopyStepPreviewClick));
 
@@ -2020,6 +2022,7 @@ internal sealed partial class RecorderOverlay : UserControl
             container.Children.Add(warning);
         }
         container.Children.Add(actions);
+        if (methodControls is not null) container.Children.Add(methodControls);
         if (_activeStepEditDraft?.StepId == entry.StepId)
         {
             var editor = new RecorderStepEditor(

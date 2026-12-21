@@ -19,5 +19,9 @@
 
   <ItemGroup>
     <Folder Include="Recorded\" />
+    <RecorderMethodInput Include="../../eng/Versions.props;../../eng/AppAutomation.Topology.targets"
+                         Condition="Exists('../../eng/Versions.props')" />
   </ItemGroup>
+  <Import Project="../../src/AppAutomation.FlaUI/build/RecorderMethodInputs.targets"
+          Condition="Exists('../../src/AppAutomation.FlaUI/build/RecorderMethodInputs.targets')" />
 </Project>

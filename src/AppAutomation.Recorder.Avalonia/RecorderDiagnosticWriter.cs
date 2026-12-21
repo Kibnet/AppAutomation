@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using AppAutomation.Abstractions;
 using Microsoft.Extensions.Logging;
 
 namespace AppAutomation.Recorder.Avalonia;
@@ -39,6 +40,20 @@ internal sealed class RecorderDiagnosticWriter
             string.Empty,
             new string('-', 80),
             string.Empty));
+
+    internal void AppendMethodFailure(RecordedMethodReference method, MethodRunOutcome outcome)
+    {
+        // Capture is deliberately paused. No UI snapshot or preview of other steps belongs here.
+        if (!IsEnabled) return;
+        try
+        {
+            var failure = outcome.Failure ?? new RecorderRunFailure(outcome.Status == MethodRunResult.NotStarted
+                ? RecorderRunStage.Preparation : RecorderRunStage.Execution);
+            Append(RecorderDiagnosticsEventIds.MethodRunFailed,
+                $"Scenario={method.ScenarioType} Method={method.Name} Result={outcome.Status} {failure.Describe()}");
+        }
+        catch (Exception) { /* A diagnostic sink must not block resuming or stopping the recording. */ }
+    }
 
     private bool TryWriteToLog(string? entry)
     {
