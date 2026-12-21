@@ -64,7 +64,7 @@ public sealed partial class DotnetDebugRecorderDesktopSmokeTests
 
     private static async Task<(Window Overlay, Button Save)> RecordMethodAndContinue(
         DesktopAppSession session, UIA3Automation automation, string method, int result,
-        Action<Window, UiWaitOptions>? select = null)
+        Action<Window, UiWaitOptions>? selectAndStart = null)
     {
         var pid = session.MainWindow.Properties.ProcessId.Value;
         var conditions = automation.ConditionFactory;
@@ -78,21 +78,31 @@ public sealed partial class DotnetDebugRecorderDesktopSmokeTests
         var app = WindowNamed("DotnetDebug - Math Operations Showcase");
         var hwnd = app.Properties.NativeWindowHandle.Value;
         var page = new MainWindowPage(new FlaUiControlResolver(app, conditions));
-        select?.Invoke(overlay, wait);
-        var initial = page.HistoryList.Items.Count;
+        if (selectAndStart is not null)
+        {
+            // Reusing the window must not require UIA to enumerate earlier, virtualized calculations.
+            page.ClickButton(p => p.ClearHistoryButton);
+            UiWait.Until(() => page.HistoryList.Items.Count, count => count == 0, wait,
+                "The calculation history was not cleared before recording.");
+            selectAndStart(overlay, wait);
+        }
 
         var record = FindElement(overlay, session, "RecordButton").AsButton();
         var save = FindElement(overlay, session, "SaveButton").AsButton();
         bool RecordingReady() => record is { Name: "Stop", IsEnabled: true };
         var (step, runButton) = AddMethodStep(session, overlay, method, 1, wait);
-        await Assert.That(page.HistoryList.Items.Count).IsEqualTo(initial);
+        await Assert.That(page.HistoryList.Items.Count).IsEqualTo(0);
         runButton.Invoke();
         UiWait.Until(() => overlay.FindFirstDescendant(conditions.ByAutomationId("RecorderRunStatus_" + step))?.Name,
             text => text?.StartsWith("Выполнено", StringComparison.Ordinal) == true, wait, "Live execution did not complete.");
 
         await Assert.That(app.Properties.NativeWindowHandle.Value).IsEqualTo(hwnd);
-        await Assert.That(page.HistoryList.Items.Count).IsEqualTo(initial + 1);
-        await Assert.That(page.ResultText.Text).IsEqualTo($"GCD = {result}");
+        var expected = $"GCD = {result}";
+        var history = UiWait.Until(() => page.HistoryList.Items,
+            items => items.Any(item => item.Text?.Contains($"| Result: {expected} |", StringComparison.Ordinal) == true),
+            wait, $"No history entry for {method} with result {expected}.");
+        await Assert.That(history.Count).IsEqualTo(1);
+        await Assert.That(page.ResultText.Text).IsEqualTo(expected);
         var input = FindElement(app, session, "NumbersInput");
         input.Focus();
         UiWait.Until(() => GetForegroundWindow() == hwnd && input.Properties.HasKeyboardFocus.Value,
@@ -103,6 +113,7 @@ public sealed partial class DotnetDebugRecorderDesktopSmokeTests
             "Next manual edit was not captured exactly once.");
         record.Invoke();
         UiWait.Until(() => record.Name == "Record" && save.IsEnabled, ready => ready, wait, "Save is unavailable.");
+        await Assert.That(page.HistoryList.Items.Count).IsEqualTo(1);
         return (overlay, save);
     }
 
