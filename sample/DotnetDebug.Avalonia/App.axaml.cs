@@ -61,6 +61,9 @@ public partial class App : Application
         var useInteractiveScenarioSelection = string.IsNullOrWhiteSpace(scenarioName);
         var options = new AppAutomationRecorderOptions
         {
+            MethodRunner = Environment.GetEnvironmentVariable("APPAUTOMATION_METHOD_HOST") is { Length: > 0 } host
+                && Environment.GetEnvironmentVariable("APPAUTOMATION_METHOD_HOST_SHA256") is { Length: > 0 } fingerprint
+                ? new RecorderMethodRunner(host, fingerprint) : null,
             ScenarioName = string.IsNullOrWhiteSpace(scenarioName) ? "RecordedSmoke" : scenarioName,
             AuthoringProjectDirectory = string.IsNullOrWhiteSpace(authoringProjectDirectory)
                 ? ResolveAuthoringProjectDirectory()

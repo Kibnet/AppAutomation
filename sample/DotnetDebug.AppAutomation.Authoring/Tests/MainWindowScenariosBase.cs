@@ -15,6 +15,15 @@ public abstract partial class MainWindowScenariosBase<TSession> : UiTestBase<TSe
 
     private void SelectMathTab() => Page.SelectTabItem(static page => page.MathTabItem);
 
+    protected void CalculateExample()
+    {
+        SelectMathTab();
+        Page.EnterText(p => p.NumbersInput, "48 18 30");
+        Page.SelectComboItem(p => p.OperationCombo, "GCD");
+        Page.ClickButton(p => p.CalculateButton);
+        Page.WaitUntilNameEquals(p => p.ResultText, "GCD = 6");
+    }
+
     [Test]
     [NotInParallel(DesktopUiConstraint)]
     public async Task ReadOnlyState_TracksTransitionsWhileEnabled()

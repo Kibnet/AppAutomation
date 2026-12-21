@@ -27,7 +27,7 @@ using Regex = System.Text.RegularExpressions.Regex;
 
 namespace DotnetDebug.AppAutomation.FlaUI.Tests.Tests.UIAutomationTests;
 
-public sealed class DotnetDebugRecorderDesktopSmokeTests
+public sealed partial class DotnetDebugRecorderDesktopSmokeTests
 {
     private const string DesktopUiConstraint = "DesktopUi";
     private const string RecorderEnabledEnvironmentVariable = "APPAUTOMATION_RECORDER";

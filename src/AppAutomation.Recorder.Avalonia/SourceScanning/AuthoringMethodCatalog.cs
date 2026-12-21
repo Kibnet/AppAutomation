@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Xml;
+using AppAutomation.Abstractions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -20,14 +21,6 @@ internal sealed record AuthoringMethodCatalog(
     string? ScenarioFileError = null,
     string? ReferenceWarning = null)
 {
-    private static readonly HashSet<string> ExcludedAttributes = new(StringComparer.Ordinal)
-    {
-        "Test", "TestCase", "TestCaseSource", "TestMethod", "DataTestMethod", "Fact", "Theory",
-        "TestTemplate", "Before", "After", "BeforeEvery", "AfterEvery", "SetUp", "TearDown",
-        "OneTimeSetUp", "OneTimeTearDown", "TestInitialize", "TestCleanup", "ClassInitialize",
-        "ClassCleanup", "AssemblyInitialize", "AssemblyCleanup"
-    };
-
     internal string? Validate(RecordedMethodReference? reference)
     {
         if (reference is not { IsWellFormed: true }) return "The recorded method reference is missing or invalid.";
@@ -264,8 +257,7 @@ internal sealed record AuthoringMethodCatalog(
     private static bool IsTestAttribute(INamedTypeSymbol? type)
     {
         for (; type is not null; type = type.BaseType)
-            if (ExcludedAttributes.Contains(type.Name.EndsWith("Attribute", StringComparison.Ordinal)
-                ? type.Name[..^"Attribute".Length] : type.Name)) return true;
+            if (RecorderMethodId.IsTestAttribute(type.Name)) return true;
         return false;
     }
 }

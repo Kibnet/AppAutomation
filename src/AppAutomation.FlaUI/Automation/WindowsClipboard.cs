@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using AppAutomation.FlaUI.Input;
 
 namespace AppAutomation.FlaUI.Automation;
 
@@ -54,7 +55,7 @@ internal static class WindowsClipboard
         Exception? writeFailure = null;
         try
         {
-            WriteClipboardText(native, text);
+            BorrowedWindowScope.Send(() => WriteClipboardText(native, text));
         }
         catch (Exception exception)
         {

@@ -17,6 +17,14 @@ internal sealed class RecorderPointerGestureTracker
 
     internal bool IsActive => _activeSequence.HasValue;
 
+    internal void ForgetRecentInput()
+    {
+        Reset();
+        _recentKeyboardControl = _recentPointerControl = _recordedButtonTarget = null;
+        _recentPointerAt = _recentKeyboardAt = default;
+        _recordedButtonSequence = null;
+    }
+
     public void Begin()
     {
         _sequence = _sequence == int.MaxValue ? 1 : _sequence + 1;

@@ -90,11 +90,11 @@ public static class UiPageExtensions
 
         if (checkBox.IsChecked is not true && isChecked)
         {
-            checkBox.IsChecked = true;
+            BorrowedWindowScope.Send(checkBox, () => checkBox.IsChecked = true);
         }
         else if (checkBox.IsChecked is true && !isChecked)
         {
-            checkBox.IsChecked = false;
+            BorrowedWindowScope.Send(checkBox, () => checkBox.IsChecked = false);
         }
 
         return page;
@@ -134,11 +134,11 @@ public static class UiPageExtensions
 
         if (isChecked && radioButton.IsChecked is not true)
         {
-            radioButton.IsChecked = true;
+            BorrowedWindowScope.Send(radioButton, () => radioButton.IsChecked = true);
         }
         else if (!isChecked && radioButton.IsChecked is true)
         {
-            radioButton.IsChecked = false;
+            BorrowedWindowScope.Send(radioButton, () => radioButton.IsChecked = false);
         }
 
         return page;
@@ -158,7 +158,7 @@ public static class UiPageExtensions
 
         if (toggle.IsToggled != isToggled)
         {
-            toggle.Toggle();
+            BorrowedWindowScope.Send(toggle, () => toggle.Toggle());
         }
 
         return page;
@@ -232,7 +232,7 @@ public static class UiPageExtensions
             throw new TimeoutException($"Slider [{slider.AutomationId}] is not enabled.");
         }
 
-        slider.Value = value;
+        BorrowedWindowScope.Send(slider, () => slider.Value = value);
         if (!slider.WaitUntilValueEquals(value, timeoutMs))
         {
             throw new TimeoutException($"Slider [{slider.AutomationId}] value '{value}' was not reached.");
@@ -305,7 +305,7 @@ public static class UiPageExtensions
         {
             try
             {
-                tab.SelectTabItem(itemText);
+                BorrowedWindowScope.Send(tab, () => tab.SelectTabItem(itemText));
             }
             catch (Exception ex) when (!DesktopPointer.IsTerminalFailure(ex))
             {
@@ -794,7 +794,7 @@ public static class UiPageExtensions
         {
             try
             {
-                treeItem.Select();
+                BorrowedWindowScope.Send(treeItem, () => treeItem.Select());
             }
             catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
             {
@@ -814,7 +814,7 @@ public static class UiPageExtensions
         {
             try
             {
-                asTreeItem.Select();
+                BorrowedWindowScope.Send(asTreeItem, () => asTreeItem.Select());
             }
             catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
             {
@@ -831,7 +831,7 @@ public static class UiPageExtensions
 
         if (target.Patterns.SelectionItem.IsSupported)
         {
-            target.Patterns.SelectionItem.Pattern.Select();
+            BorrowedWindowScope.Send(target, () => target.Patterns.SelectionItem.Pattern.Select());
             return WaitUntilElementSelected(target, timeoutMs);
         }
 
@@ -906,14 +906,14 @@ public static class UiPageExtensions
 
         try
         {
-            tabItem.Select();
+            BorrowedWindowScope.Send(tabItem, () => tabItem.Select());
             return true;
         }
         catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
         {
             try
             {
-                tab.SelectTabItem(tabItem.Name ?? string.Empty);
+                BorrowedWindowScope.Send(tab, () => tab.SelectTabItem(tabItem.Name ?? string.Empty));
                 return true;
             }
             catch (Exception tabLookupError) when (!DesktopPointer.IsTerminalFailure(tabLookupError))
@@ -951,7 +951,7 @@ public static class UiPageExtensions
         _ = budget.Remaining;
         try
         {
-            spinner.Value = value;
+            BorrowedWindowScope.Send(spinner, () => spinner.Value = value);
         }
         catch (Exception error) when (error is not (TimeoutException or OperationCanceledException)
             && !DesktopPointer.IsTerminalFailure(error))
@@ -961,7 +961,7 @@ public static class UiPageExtensions
 
             var expected = value.ToString(CultureInfo.InvariantCulture);
             _ = budget.Remaining;
-            textInput.Text = expected;
+            BorrowedWindowScope.Send(textInput, () => textInput.Text = expected);
             return UiWait.TryUntil(
                 () => textInput.Text,
                 actual => string.Equals(actual?.Trim(), expected, StringComparison.Ordinal),
@@ -1013,7 +1013,7 @@ public static class UiPageExtensions
         var expected = value.ToString(CultureInfo.InvariantCulture);
         try
         {
-            textBox.EnterText(expected);
+            BorrowedWindowScope.Send(textBox, () => textBox.EnterText(expected));
         }
         catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
         {
@@ -1046,7 +1046,7 @@ public static class UiPageExtensions
     {
         try
         {
-            dateTimePicker.SelectedDate = date;
+            BorrowedWindowScope.Send(dateTimePicker, () => dateTimePicker.SelectedDate = date);
             if (dateTimePicker.WaitUntilDateEquals(date, timeoutMs))
             {
                 return true;
@@ -1073,7 +1073,7 @@ public static class UiPageExtensions
 
         foreach (var candidate in candidates)
         {
-            textInput.Text = candidate;
+            BorrowedWindowScope.Send(textInput, () => textInput.Text = candidate);
             var waitResult = UiWait.TryUntil(
                 () => textInput.Text,
                 actual =>
@@ -1101,7 +1101,7 @@ public static class UiPageExtensions
     {
         try
         {
-            calendar.SelectDate(date);
+            BorrowedWindowScope.Send(calendar, () => calendar.SelectDate(date));
             return calendar.WaitUntilCalendarDateEquals(date, timeoutMs);
         }
         catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
@@ -1270,7 +1270,7 @@ public static class UiPageExtensions
         var textBox = element.AsTextBox();
         if (textBox is not null)
         {
-            textBox.Text = value;
+            BorrowedWindowScope.Send(textBox, () => textBox.Text = value);
             return string.Equals(textBox.Text, value, StringComparison.Ordinal);
         }
 
@@ -1281,7 +1281,7 @@ public static class UiPageExtensions
 
         if (nestedTextBox is not null)
         {
-            nestedTextBox.Text = value;
+            BorrowedWindowScope.Send(nestedTextBox, () => nestedTextBox.Text = value);
             return string.Equals(nestedTextBox.Text, value, StringComparison.Ordinal);
         }
 
@@ -1295,11 +1295,11 @@ public static class UiPageExtensions
         {
             if (checkBox.IsChecked is not true && isChecked)
             {
-                checkBox.IsChecked = true;
+                BorrowedWindowScope.Send(checkBox, () => checkBox.IsChecked = true);
             }
             else if (checkBox.IsChecked is true && !isChecked)
             {
-                checkBox.IsChecked = false;
+                BorrowedWindowScope.Send(checkBox, () => checkBox.IsChecked = false);
             }
 
             return checkBox.IsChecked == isChecked;
@@ -1310,7 +1310,7 @@ public static class UiPageExtensions
         {
             if (toggle.IsToggled != isChecked)
             {
-                toggle.Toggle();
+                BorrowedWindowScope.Send(toggle, () => toggle.Toggle());
             }
 
             return toggle.IsToggled == isChecked;
@@ -1321,7 +1321,7 @@ public static class UiPageExtensions
         {
             if (isChecked && radio.IsChecked is not true)
             {
-                radio.IsChecked = true;
+                BorrowedWindowScope.Send(radio, () => radio.IsChecked = true);
             }
 
             return radio.IsChecked == isChecked;
@@ -1348,7 +1348,7 @@ public static class UiPageExtensions
             {
                 try
                 {
-                    combo.Select(directCandidateIndex);
+                    BorrowedWindowScope.Send(combo, () => combo.Select(directCandidateIndex));
                     if (WaitUntilComboSelectionMatches(combo, target, budget.RemainingMilliseconds))
                     {
                         return true;
@@ -1411,7 +1411,7 @@ public static class UiPageExtensions
     {
         if (candidate.Patterns.Invoke.IsSupported)
         {
-            candidate.Patterns.Invoke.Pattern.Invoke();
+            BorrowedWindowScope.Send(candidate, () => candidate.Patterns.Invoke.Pattern.Invoke());
             return true;
         }
 
@@ -1424,7 +1424,7 @@ public static class UiPageExtensions
     {
         try
         {
-            combo.Expand();
+            BorrowedWindowScope.Send(combo, () => combo.Expand());
         }
         catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
         {
@@ -1481,7 +1481,7 @@ public static class UiPageExtensions
     {
         try
         {
-            item.Expand();
+            BorrowedWindowScope.Send(item, () => item.Expand());
         }
         catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
         {

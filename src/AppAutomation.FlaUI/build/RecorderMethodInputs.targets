@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project>
+  <!-- Explicit opt-in for private authoring assemblies. Bind the input hashes to the compiled DLL. -->
+  <Target Name="CaptureRecorderMethodInputs" BeforeTargets="GetAssemblyAttributes">
+    <ItemGroup>
+      <_RecorderSource Include="$(MSBuildProjectFullPath);@(Compile);$(MSBuildThisFileFullPath);
+                                $(DirectoryBuildPropsPath);$(DirectoryBuildTargetsPath);
+                                $([MSBuild]::GetPathOfFileAbove('Directory.Packages.props', '$(MSBuildProjectDirectory)'));
+                                @(RecorderMethodInput)" Exclude="$(BaseIntermediateOutputPath)**" />
+    </ItemGroup>
+    <GetFileHash Files="@(_RecorderSource)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_RecorderHashed" />
+    </GetFileHash>
+    <ItemGroup>
+      <AssemblyMetadata Include="AppAutomation.Recorder.Inputs"
+                        Value="@(_RecorderHashed->'%(FileHash)|%(FullPath)', ';')" />
+    </ItemGroup>
+  </Target>
+</Project>

@@ -82,7 +82,7 @@ public sealed partial class FlaUiControlResolver
                 if (selectable is not null)
                 {
                     // A provider can apply Select before throwing; do not replay it as a click.
-                    selectable.Patterns.SelectionItem.Pattern.Select();
+                    BorrowedWindowScope.Send(selectable, () => selectable.Patterns.SelectionItem.Pattern.Select());
                 }
                 else
                 {

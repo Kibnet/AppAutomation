@@ -1,3 +1,4 @@
+using AppAutomation.FlaUI.Input;
 using FlaUI.Core.AutomationElements;
 
 namespace AppAutomation.FlaUI.Extensions;
@@ -11,6 +12,6 @@ public static class ButtonExtensions
             throw new TimeoutException($"Button [{button.AutomationId}] is not clickable.");
         }
 
-        button.Invoke();
+        BorrowedWindowScope.Send(button, () => button.Invoke());
     }
 }

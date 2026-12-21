@@ -59,7 +59,7 @@ public sealed partial class FlaUiControlResolver
                 var invoke = dismissButton.Patterns.Invoke.Pattern;
                 ValidateClose();
                 operation.Check();
-                invoke.Invoke();
+                BorrowedWindowScope.Send(dismissButton, () => invoke.Invoke());
             }
             else
             {

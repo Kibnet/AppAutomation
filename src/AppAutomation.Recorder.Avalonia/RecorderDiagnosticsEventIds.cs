@@ -21,4 +21,6 @@ internal static class RecorderDiagnosticsEventIds
     public static readonly EventId SaveFailed = new(4108, nameof(SaveFailed));
 
     public static readonly EventId MediaSaved = new(4109, nameof(MediaSaved));
+
+    public static readonly EventId MethodRunFailed = new(4110, nameof(MethodRunFailed));
 }

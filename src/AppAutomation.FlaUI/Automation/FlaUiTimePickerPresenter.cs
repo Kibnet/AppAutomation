@@ -423,7 +423,7 @@ public sealed partial class FlaUiControlResolver
                 if (!current.IsEnabled) throw new InvalidOperationException("The time-picker button is disabled.");
                 validateBeforeStep?.Invoke();
                 _ = budget.Remaining;
-                invoke.Invoke();
+                BorrowedWindowScope.Send(current, () => invoke.Invoke());
                 return;
             }
             DesktopPointer.ClickFallback(() =>

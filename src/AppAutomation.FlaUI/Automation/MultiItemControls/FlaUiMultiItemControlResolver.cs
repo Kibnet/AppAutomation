@@ -1,6 +1,8 @@
 using AppAutomation.Abstractions;
+using AppAutomation.FlaUI.Input;
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Input;
+using Keyboard = AppAutomation.FlaUI.Input.ScopedKeyboard;
 using FlaUI.Core.WindowsAPI;
 
 namespace AppAutomation.FlaUI.Automation;
@@ -146,7 +148,7 @@ public sealed partial class FlaUiControlResolver : IMultiItemControlRuntimeResol
             () => TryRead(() => inputTextBox.Text),
             text =>
             {
-                inputTextBox.Focus();
+                BorrowedWindowScope.Send(inputTextBox, () => inputTextBox.Focus());
                 if (parts.UseKeyboardInput)
                 {
                     Keyboard.TypeSimultaneously(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_A);
@@ -159,7 +161,7 @@ public sealed partial class FlaUiControlResolver : IMultiItemControlRuntimeResol
 
                 if (commitTarget is not null)
                 {
-                    commitTarget.Focus();
+                    BorrowedWindowScope.Send(commitTarget, () => commitTarget.Focus());
                 }
                 else
                 {

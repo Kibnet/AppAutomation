@@ -12,6 +12,9 @@ public sealed class AppAutomationRecorderOptions
 
     public string? AuthoringProjectDirectory { get; init; }
 
+    /// <summary>Optional trusted local executable. Omit to keep method calls export-only.</summary>
+    public RecorderMethodRunner? MethodRunner { get; init; }
+
     public string OutputSubdirectory { get; init; } = "Recorded";
 
     public string? PageNamespace { get; init; }

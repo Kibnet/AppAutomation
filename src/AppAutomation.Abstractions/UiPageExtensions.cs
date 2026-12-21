@@ -3211,7 +3211,8 @@ public static partial class UiPageExtensions
         Func<string, bool> predicate,
         int timeoutMs,
         string valueLabel,
-        string expectedValue)
+        string expectedValue,
+        [CallerMemberName] string operationName = "")
         where TSelf : UiPage
         where TControl : IUiControl
     {
@@ -3223,7 +3224,8 @@ public static partial class UiPageExtensions
             timeoutMs,
             $"Control '{control.AutomationId}' did not reach expected {valueLabel}.",
             expectedValue: expectedValue,
-            lastObservedValueFactory: () => textAccessor(control));
+            lastObservedValueFactory: () => textAccessor(control),
+            operationName: operationName);
         return page;
     }
 

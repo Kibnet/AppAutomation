@@ -11,6 +11,7 @@ using FlaUI.Core.Conditions;
 using FlaUI.Core.Definitions;
 using FlaUI.Core.Exceptions;
 using FlaUI.Core.Input;
+using Keyboard = AppAutomation.FlaUI.Input.ScopedKeyboard;
 using FlaUI.Core.Patterns;
 using FlaUI.Core.WindowsAPI;
 using FlaUI.UIA3.Converters;
@@ -296,6 +297,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
     private TControl ResolveCore<TControl>(UiControlDefinition definition)
         where TControl : class
     {
+        BorrowedWindowScope.Current?.Verify();
         ArgumentNullException.ThrowIfNull(definition);
 
         if (definition.TimePickerIntent is not null)
@@ -389,6 +391,9 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (BorrowedWindowScope.Current is not null)
+            return ValueTask.FromResult<IReadOnlyList<UiFailureArtifact>>([]);
 
         var screenshotArtifact = CreateScreenshotArtifact();
         var windowHandleArtifact = CreateWindowHandleArtifact();
@@ -861,7 +866,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         var roots = TryRead(() => desktop.FindAllChildren(factory => factory.ByProcessId(processId)))
             ?? Array.Empty<AutomationElement>();
 
-        return roots
+        return BorrowedWindowScope.Roots(roots)
             .Where(candidate => candidate?.IsAvailable == true && !IsSameNativeWindow(candidate, windowHandle))
             .ToArray();
     }
@@ -998,7 +1003,11 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
     {
         private readonly FlaUiPointerPreparation? _pointerPreparation = FlaUiPointerPreparation.Capture();
 
-        protected IDisposable EnterPointerPreparation() => FlaUiPointerPreparation.EnterCaptured(_pointerPreparation);
+        protected IDisposable EnterPointerPreparation()
+        {
+            BorrowedWindowScope.Current?.Verify();
+            return FlaUiPointerPreparation.EnterCaptured(_pointerPreparation);
+        }
 
         protected FlaUiControlBase(TControl inner)
         {
@@ -1144,7 +1153,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         public string Text
         {
             get => TryRead(() => Inner.Text) ?? string.Empty;
-            set => Inner.Text = value;
+            set => BorrowedWindowScope.Send(Inner, () => Inner.Text = value);
         }
 
         public void Enter(string value) =>
@@ -1169,12 +1178,12 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                     throw new InvalidOperationException($"Text control '{AutomationId}' is read-only.");
 
                 PrepareInput();
-                pattern.SetValue(value);
+                BorrowedWindowScope.Send(Inner, () => pattern.SetValue(value));
                 return;
             }
 
             PrepareInput();
-            Inner.EnterText(value);
+            BorrowedWindowScope.Send(Inner, () => Inner.EnterText(value));
 
             void PrepareInput()
             {
@@ -1209,8 +1218,9 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             if (TryRead(() => Inner.Properties.HasKeyboardFocus.Value))
                 return;
 
-            (_ownerWindow ?? FindContainingWindow(Inner))?.SetForeground();
-            Inner.Focus();
+            if (BorrowedWindowScope.Current is null)
+                (_ownerWindow ?? FindContainingWindow(Inner))?.SetForeground();
+            BorrowedWindowScope.Send(Inner, () => Inner.Focus());
             _ = UiWait.Until(
                 () => TryRead(() => Inner.Properties.HasKeyboardFocus.Value) == true,
                 static hasFocus => hasFocus,
@@ -1259,19 +1269,19 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             using var preparation = EnterPointerPreparation();
             if (Inner.Patterns.Toggle.IsSupported && IsOpenToggleButton(Inner))
             {
-                Inner.Patterns.Toggle.Pattern.Toggle();
+                BorrowedWindowScope.Send(Inner, () => Inner.Patterns.Toggle.Pattern.Toggle());
                 return;
             }
 
             if (Inner.Patterns.Invoke.IsSupported)
             {
-                Inner.Invoke();
+                BorrowedWindowScope.Send(Inner, () => Inner.Invoke());
                 return;
             }
 
             if (Inner.Patterns.Toggle.IsSupported)
             {
-                Inner.Patterns.Toggle.Pattern.Toggle();
+                BorrowedWindowScope.Send(Inner, () => Inner.Patterns.Toggle.Pattern.Toggle());
                 return;
             }
 
@@ -1700,7 +1710,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             {
                 // A failing call may already have applied selection. Do not turn ambiguous
                 // delivery into a second user action, just as with Invoke below.
-                candidate.Patterns.SelectionItem.Pattern.Select();
+                BorrowedWindowScope.Send(candidate, () => candidate.Patterns.SelectionItem.Pattern.Select());
                 return true;
             }
 
@@ -1713,7 +1723,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             if (candidate.Patterns.Invoke.IsSupported)
             {
                 // Do not replay an Invoke whose delivery failed ambiguously.
-                candidate.Patterns.Invoke.Pattern.Invoke();
+                BorrowedWindowScope.Send(candidate, () => candidate.Patterns.Invoke.Pattern.Invoke());
                 return;
             }
 
@@ -1746,7 +1756,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         public bool? IsChecked
         {
             get => TryRead(() => Inner.IsChecked);
-            set => Inner.IsChecked = value == true;
+            set => BorrowedWindowScope.Send(Inner, () => Inner.IsChecked = value == true);
         }
 
         public void SetChecked(bool value, string itemText, AutomationElement viewport)
@@ -2045,11 +2055,11 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                     $"Selectable filter item '{item.Text}' does not expose a SelectionItem pattern.");
             try
             {
-                pattern.AddToSelection();
+                BorrowedWindowScope.Send(item.Control, () => pattern.AddToSelection());
             }
             catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
             {
-                pattern.Select();
+                BorrowedWindowScope.Send(item.Control, () => pattern.Select());
             }
         }
 
@@ -2058,7 +2068,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             var pattern = item.Control.Patterns.SelectionItem.PatternOrDefault
                 ?? throw new InvalidOperationException(
                     $"Selectable filter item '{item.Text}' does not expose a SelectionItem pattern.");
-            pattern.RemoveFromSelection();
+            BorrowedWindowScope.Send(item.Control, () => pattern.RemoveFromSelection());
         }
 
         private MultiSelectItemSnapshot[] RememberItems(
@@ -2209,8 +2219,8 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                     : 0;
                 var step = viewSize is > 0 and < 100 ? 50 * viewSize / (100 - viewSize) : 0;
                 return new(() => scroll.VerticalScrollPercent.Value, 0, 100, 0.001, step, pixelsPerPercent,
-                    position => scroll.SetScrollPercent(-1, position),
-                    amount => scroll.Scroll(ScrollAmount.NoAmount, amount), check);
+                    position => BorrowedWindowScope.Send(viewport, () => scroll.SetScrollPercent(-1, position)),
+                    amount => BorrowedWindowScope.Send(viewport, () => scroll.Scroll(ScrollAmount.NoAmount, amount)), check);
             }
 
             check?.Invoke();
@@ -2226,7 +2236,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             var rangeStep = largeChange > 0 && double.IsFinite(largeChange) ? Math.Clamp(smallChange, largeChange / 2, largeChange)
                 : smallChange > 0 ? smallChange : (maximum - minimum) / FlaUiMultiSelectScroll.MaxScrollSteps;
             return new(() => range.Value.Value, minimum, maximum, Math.Min(0.001, rangeStep / 100),
-                rangeStep, 0, range.SetValue, check: check);
+                rangeStep, 0, position => BorrowedWindowScope.Send(root, () => range.SetValue(position)), check: check);
         }
 
         private static (AutomationElement Viewport, IScrollPattern Pattern)? FindVerticalScrollPattern(
@@ -2501,7 +2511,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
 
             try
             {
-                Inner.Select(index);
+                BorrowedWindowScope.Send(Inner, () => Inner.Select(index));
                 if (SelectionMatches(expectedText))
                 {
                     return;
@@ -2519,7 +2529,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         {
             try
             {
-                Inner.Expand();
+                BorrowedWindowScope.Send(Inner, () => Inner.Expand());
             }
             catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
             {
@@ -2567,7 +2577,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                     SelectByIndex(index, budget);
                     if (SelectionMatches(normalizedTarget))
                     {
-                        Inner.Collapse();
+                        BorrowedWindowScope.Send(Inner, () => Inner.Collapse());
                         return;
                     }
                 }
@@ -2716,7 +2726,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             if (candidate.Patterns.Invoke.IsSupported)
             {
                 // Do not replay an Invoke whose delivery failed ambiguously.
-                candidate.Patterns.Invoke.Pattern.Invoke();
+                BorrowedWindowScope.Send(candidate, () => candidate.Patterns.Invoke.Pattern.Invoke());
                 return true;
             }
 
@@ -2753,7 +2763,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         public bool? IsChecked
         {
             get => TryRead(() => Inner.IsChecked);
-            set => Inner.IsChecked = value == true;
+            set => BorrowedWindowScope.Send(Inner, () => Inner.IsChecked = value == true);
         }
     }
 
@@ -2769,7 +2779,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
 
         public void Toggle()
         {
-            Inner.Toggle();
+            BorrowedWindowScope.Send(Inner, () => Inner.Toggle());
         }
     }
 
@@ -2782,7 +2792,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         public double Value
         {
             get => TryRead(() => Inner.Value);
-            set => Inner.Value = value;
+            set => BorrowedWindowScope.Send(Inner, () => Inner.Value = value);
         }
     }
 
@@ -2902,7 +2912,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             {
                 try
                 {
-                    Inner.SelectedDate = null;
+                    BorrowedWindowScope.Send(Inner, () => Inner.SelectedDate = null);
                     return true;
                 }
                 catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
@@ -2913,7 +2923,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
 
             try
             {
-                Inner.SelectedDate = value;
+                BorrowedWindowScope.Send(Inner, () => Inner.SelectedDate = value);
                 if (ReadSelectedDate()?.Date == value.Value.Date)
                 {
                     return true;
@@ -2942,7 +2952,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             {
                 try
                 {
-                    textInput.Text = candidate;
+                    BorrowedWindowScope.Send(textInput, () => textInput.Text = candidate);
                 }
                 catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
                 {
@@ -3036,11 +3046,11 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                 {
                     if (Inner.Patterns.Value.IsSupported)
                     {
-                        Inner.Patterns.Value.Pattern.SetValue(candidate);
+                        BorrowedWindowScope.Send(Inner, () => Inner.Patterns.Value.Pattern.SetValue(candidate));
                     }
                     else if (FindTextInput() is { } textBox)
                     {
-                        textBox.Text = candidate;
+                        BorrowedWindowScope.Send(textBox, () => textBox.Text = candidate);
                     }
                     else
                     {
@@ -3113,19 +3123,13 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             var pattern = Inner.Patterns.ExpandCollapse.PatternOrDefault;
             if (pattern is not null)
             {
-                if (expanded)
-                {
-                    pattern.Expand();
-                }
-                else
-                {
-                    pattern.Collapse();
-                }
+                BorrowedWindowScope.Send(Inner, expanded ? pattern.Expand : pattern.Collapse);
 
                 return;
             }
 
-            ResolveHeaderToggle().Patterns.Toggle.Pattern.Toggle();
+            var toggle = ResolveHeaderToggle();
+            BorrowedWindowScope.Send(toggle, () => toggle.Patterns.Toggle.Pattern.Toggle());
         }
 
         private AutomationElement ResolveHeaderToggle()
@@ -3175,7 +3179,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             var visibleBefore = FindVisibleMenuItems(owner)
                 .Select(GetAutomationElementIdentity)
                 .ToHashSet(StringComparer.Ordinal);
-            owner.Focus();
+            BorrowedWindowScope.Send(owner, () => owner.Focus());
             DesktopPointer.ClickFallback(owner, "context menu requires right click", new PointerClickOptions { Button = PointerButton.Right });
 
             var popupItems = UiWait.Until(
@@ -3236,7 +3240,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             }
 
             var roots = TryRead(() => desktop.FindAllChildren(factory => factory.ByProcessId(processId))) ?? [];
-            return roots
+            return BorrowedWindowScope.Roots(roots)
                 .SelectMany(static root =>
                     (TryRead(() => root.FindAllDescendants()) ?? []).Prepend(root))
                 .Where(static candidate => candidate.ControlType == ControlType.MenuItem)
@@ -3358,7 +3362,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                 {
                     if (TryRead(() => pattern.ExpandCollapseState.Value) != ExpandCollapseState.Collapsed)
                     {
-                        pattern.Collapse();
+                        BorrowedWindowScope.Send(openedItems[index], () => pattern.Collapse());
                     }
 
                     continue;
@@ -3416,7 +3420,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         {
             if (item.Patterns.Invoke.IsSupported)
             {
-                item.Invoke();
+                BorrowedWindowScope.Send(item, () => item.Invoke());
             }
             else
             {
@@ -3447,11 +3451,11 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             var pattern = item.Patterns.ExpandCollapse.PatternOrDefault;
             if (pattern is not null && pattern.ExpandCollapseState.Value == ExpandCollapseState.Collapsed)
             {
-                pattern.Expand();
+                BorrowedWindowScope.Send(item, () => pattern.Expand());
             }
             else if (pattern is null)
             {
-                item.Focus();
+                BorrowedWindowScope.Send(item, () => item.Focus());
                 Keyboard.Type(VirtualKeyShort.RETURN);
             }
 
@@ -3695,7 +3699,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             using var preparation = EnterPointerPreparation();
             try
             {
-                Inner.Value = value;
+                BorrowedWindowScope.Send(Inner, () => Inner.Value = value);
             }
             catch (ArgumentException) when (TryEnterValue(value, budget))
             {
@@ -3713,12 +3717,12 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             var text = value.ToString("R", CultureInfo.InvariantCulture);
             if (input is not null && TryRead(() => input.IsEnabled))
             {
-                input.EnterText(text);
+                BorrowedWindowScope.Send(input, () => input.EnterText(text));
                 Keyboard.Type(VirtualKeyShort.RETURN);
                 return true;
             }
 
-            Inner.Focus();
+            BorrowedWindowScope.Send(Inner, () => Inner.Focus());
             DesktopPointer.ClickFallback(Inner, "spinner editor requires pointer activation",
                 new PointerClickOptions { Timeout = budget.Remaining });
             Keyboard.TypeSimultaneously(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_A);
@@ -3785,7 +3789,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                 if (!IsMatchingPane(pane) || !pane.Patterns.SelectionItem.IsSupported)
                     throw new InvalidOperationException("The existing offscreen shell pane tab cannot be activated.");
                 _ = budget.Remaining;
-                pane.Patterns.SelectionItem.Pattern.Select();
+                BorrowedWindowScope.Send(pane, () => pane.Patterns.SelectionItem.Pattern.Select());
             }
         }
     }
@@ -3812,7 +3816,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
             {
                 try
                 {
-                    Inner.Patterns.SelectionItem.Pattern.Select();
+                    BorrowedWindowScope.Send(Inner, () => Inner.Patterns.SelectionItem.Pattern.Select());
                 }
                 catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
                 {
@@ -3894,7 +3898,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
 
                 try
                 {
-                    Inner.IsSelected = false;
+                    BorrowedWindowScope.Send(Inner, () => Inner.IsSelected = false);
                 }
                 catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
                 {
@@ -3912,7 +3916,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         {
             try
             {
-                Inner.Expand();
+                BorrowedWindowScope.Send(Inner, () => Inner.Expand());
             }
             catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
             {
@@ -4198,7 +4202,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         var roots = TryRead(() => desktop.FindAllChildren(factory => factory.ByProcessId(processId)))
             ?? Array.Empty<AutomationElement>();
         var searchWindowHandle = FindNativeWindowHandle(searchRoot);
-        var orderedRoots = roots
+        var orderedRoots = BorrowedWindowScope.Roots(roots)
             .OrderBy(root => FindNativeWindowHandle(root) == searchWindowHandle ? 1 : 0)
             .ToArray();
         foreach (var rootGroup in orderedRoots.GroupBy(root =>
@@ -4309,7 +4313,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
 
         var roots = TryRead(() => desktop.FindAllChildren(factory => factory.ByProcessId(processId)))
             ?? Array.Empty<AutomationElement>();
-        return roots.SelectMany(root => new[] { root }.Concat(FindAutomationDescendants(root)));
+        return BorrowedWindowScope.Roots(roots).SelectMany(root => new[] { root }.Concat(FindAutomationDescendants(root)));
     }
 
     private static bool IsVisualGridRow(AutomationElement candidate, string rowPrefix)
@@ -4556,7 +4560,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         {
             if (treeItem.Patterns.SelectionItem.IsSupported)
             {
-                treeItem.Patterns.SelectionItem.Pattern.Select();
+                BorrowedWindowScope.Send(treeItem, () => treeItem.Patterns.SelectionItem.Pattern.Select());
                 return true;
             }
         }
@@ -4571,7 +4575,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
 
         try
         {
-            treeItem.Select();
+            BorrowedWindowScope.Send(treeItem, () => treeItem.Select());
             return true;
         }
         catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
@@ -4585,7 +4589,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
     {
         try
         {
-            treeItem.Focus();
+            BorrowedWindowScope.Send(treeItem, () => treeItem.Focus());
             if (TryRead(() => treeItem.Properties.HasKeyboardFocus.Value) != true)
             {
                 return false;
@@ -4597,16 +4601,11 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
                 return false;
             }
 
-            SendMessage(
-                windowHandle,
-                WindowMessageKeyDown,
-                new IntPtr(VirtualKeySpace),
-                new IntPtr(SpaceKeyDownData));
-            SendMessage(
-                windowHandle,
-                WindowMessageKeyUp,
-                new IntPtr(VirtualKeySpace),
-                new IntPtr(SpaceKeyUpData));
+            BorrowedWindowScope.Send(() =>
+            {
+                SendMessage(windowHandle, WindowMessageKeyDown, new IntPtr(VirtualKeySpace), new IntPtr(SpaceKeyDownData));
+                SendMessage(windowHandle, WindowMessageKeyUp, new IntPtr(VirtualKeySpace), new IntPtr(SpaceKeyUpData));
+            }, windowHandle);
             return true;
         }
         catch (Exception pointerFallbackException) when (!DesktopPointer.IsTerminalFailure(pointerFallbackException))
@@ -4659,19 +4658,14 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
 
         var packedPoint = new IntPtr(
             (clientPoint.X & 0xFFFF) | ((clientPoint.Y & 0xFFFF) << 16));
-        SendMessage(
-            windowHandle,
-            WindowMessageLeftButtonDown,
-            new IntPtr(MouseKeyLeftButton),
-            packedPoint);
-        SendMessage(windowHandle, WindowMessageLeftButtonUp, IntPtr.Zero, packedPoint);
+        void Click() => BorrowedWindowScope.Send(() =>
+        {
+            SendMessage(windowHandle, WindowMessageLeftButtonDown, new IntPtr(MouseKeyLeftButton), packedPoint);
+            SendMessage(windowHandle, WindowMessageLeftButtonUp, IntPtr.Zero, packedPoint);
+        }, windowHandle);
+        Click();
         Thread.Sleep(50);
-        SendMessage(
-            windowHandle,
-            WindowMessageLeftButtonDown,
-            new IntPtr(MouseKeyLeftButton),
-            packedPoint);
-        SendMessage(windowHandle, WindowMessageLeftButtonUp, IntPtr.Zero, packedPoint);
+        Click();
         return true;
     }
 
@@ -4719,7 +4713,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         if (candidate.Patterns.Invoke.IsSupported)
         {
             // An ambiguous Invoke failure must not trigger a second, physical activation.
-            candidate.Patterns.Invoke.Pattern.Invoke();
+            BorrowedWindowScope.Send(candidate, () => candidate.Patterns.Invoke.Pattern.Invoke());
             return true;
         }
 
@@ -4732,7 +4726,7 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
         {
             if (candidate.Patterns.SelectionItem.IsSupported)
             {
-                candidate.Patterns.SelectionItem.Pattern.Select();
+                BorrowedWindowScope.Send(candidate, () => candidate.Patterns.SelectionItem.Pattern.Select());
                 return candidate.Patterns.SelectionItem.Pattern.IsSelected.Value;
             }
         }

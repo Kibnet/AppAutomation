@@ -15,7 +15,7 @@ public sealed class DesktopAppSession : IDisposable
 {
     private const int UiAutomationTimeoutHResult = unchecked((int)0x80131505);
 
-    private readonly Application _application;
+    private readonly Application? _application;
     private readonly UIA3Automation _automation;
     private readonly Action? _disposeCallback;
     private readonly IDisposable _pointerSession;
@@ -23,7 +23,7 @@ public sealed class DesktopAppSession : IDisposable
     private bool _disposed;
 
     private DesktopAppSession(
-        Application application,
+        Application? application,
         UIA3Automation automation,
         Window mainWindow,
         ConditionFactory conditionFactory,
@@ -42,6 +42,22 @@ public sealed class DesktopAppSession : IDisposable
     public Window MainWindow { get; }
 
     public ConditionFactory ConditionFactory { get; }
+
+    internal static DesktopAppSession Borrow(IntPtr handle)
+    {
+        var automation = new UIA3Automation();
+        try
+        {
+            var window = automation.FromHandle(handle).AsWindow();
+            return new DesktopAppSession(null, automation, window,
+                new ConditionFactory(new UIA3PropertyLibrary()), null, null);
+        }
+        catch
+        {
+            automation.Dispose();
+            throw;
+        }
+    }
 
     public static DesktopAppSession Launch(DesktopAppLaunchOptions options)
     {
@@ -126,8 +142,11 @@ public sealed class DesktopAppSession : IDisposable
             // Pointer cleanup needs the application and automation tree to remain alive.
             TryCleanup(_pointerSession.Dispose, cleanupExceptions);
             TryCleanup(_automation.Dispose, cleanupExceptions);
-            TryCleanup(() => TryTerminateApplication(_application), cleanupExceptions);
-            TryCleanup(_application.Dispose, cleanupExceptions);
+            if (_application is not null)
+            {
+                TryCleanup(() => TryTerminateApplication(_application), cleanupExceptions);
+                TryCleanup(_application.Dispose, cleanupExceptions);
+            }
         }
         finally
         {

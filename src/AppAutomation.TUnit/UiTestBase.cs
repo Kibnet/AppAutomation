@@ -76,6 +76,28 @@ public abstract class UiTestBase<TSession, TPage>
         _page ?? throw new InvalidOperationException("Page is not initialized.");
 
     /// <summary>
+    /// Supplies a fresh scenario instance with an existing page for one Recorder invocation.
+    /// The caller retains ownership. No test hooks, application launch or test cleanup are run.
+    /// </summary>
+    protected async Task WithBorrowedPageAsync(TSession session, TPage page, Func<Task> invoke)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(page);
+        ArgumentNullException.ThrowIfNull(invoke);
+        if (_session is not null || _page is not null)
+            throw new InvalidOperationException("A running test cannot borrow another page.");
+
+        _session = session;
+        _page = page;
+        try { await invoke().ConfigureAwait(false); }
+        finally
+        {
+            _page = null;
+            _session = null;
+        }
+    }
+
+    /// <summary>
     /// Launches the UI test session. Override this method to configure application startup.
     /// </summary>
     /// <returns>The launched session instance.</returns>

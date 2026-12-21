@@ -300,6 +300,7 @@ internal sealed class DesktopPointerController(IPointerBackend backend, IDesktop
 
         private PointerState ReadCheckedState(bool guardPosition)
         {
+            BorrowedWindowScope.Current?.Verify();
             token.ThrowIfCancellationRequested();
             if (Remaining <= TimeSpan.Zero)
                 throw new TimeoutException("The pointer operation exhausted its original deadline before input.");
@@ -338,6 +339,7 @@ internal sealed class DesktopPointerController(IPointerBackend backend, IDesktop
         internal void Down(PointerButton button, long? doubleClickStart = null, bool original = true)
         {
             Check();
+            BorrowedWindowScope.Current?.Verify(WindowsPointerBackend.WindowAt(_expected));
             if (doubleClickStart is { } firstDown && Stopwatch.GetElapsedTime(firstDown) >= backend.DoubleClickTime)
                 throw new TimeoutException("The second click exceeded the system double-click interval; no second single click was injected.");
             _potentiallyDown.Add(button); // Down may be delivered even if the provider throws.
@@ -481,6 +483,7 @@ internal sealed class DesktopPointerController(IPointerBackend backend, IDesktop
             WaitForGestureSeparation(point);
             validateTarget();
             Check();
+            BorrowedWindowScope.Current?.Verify(WindowsPointerBackend.WindowAt(point));
             Log("modified-click", point, modifier.ToString());
             _lastGesturePoint = point;
             OriginalDownAttempted = true;
@@ -594,6 +597,7 @@ internal sealed class DesktopPointerController(IPointerBackend backend, IDesktop
             Move(point);
             validateOwner?.Invoke();
             Check();
+            BorrowedWindowScope.Current?.Verify(WindowsPointerBackend.WindowAt(point));
             backend.Wheel(amount, horizontal);
             Check();
             Log("wheel", point, $"amount={amount}; horizontal={horizontal}");

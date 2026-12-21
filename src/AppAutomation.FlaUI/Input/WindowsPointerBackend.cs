@@ -227,6 +227,11 @@ internal sealed class WindowsPointerBackend : IPointerBackend
     internal static IntPtr RootWindow(IntPtr window) => window == IntPtr.Zero ? IntPtr.Zero : GetAncestor(window, 2);
     internal static void Activate(IntPtr handle)
     {
+        if (BorrowedWindowScope.Current is { } scope)
+        {
+            scope.Verify();
+            return;
+        }
         if (handle != IntPtr.Zero) _ = SetForegroundWindow(GetAncestor(handle, 2));
     }
 
