@@ -608,6 +608,40 @@ public sealed class UiPageExtensionsTests
     }
 
     [Test]
+    public async Task ColumnVisibility_RequiresAnUnambiguousFactForTheRemovedColumn()
+    {
+        var definition = new UiControlDefinition("Table", UiControlType.Grid, "Grid")
+        {
+            StateSource = new("Owner", "Status", ["Table"]),
+            StateGrid = GridAutomationDefinition.ByAutomationIds("Table", "Grid", "Grid")
+                .WithColumns(GridColumnDefinition.Auto("Id"), GridColumnDefinition.Auto("Amount"))
+                .IdentifyRowsBy("Id")
+        };
+        UiStateObservation Read(NativeColumnVisibility? native, params UiStateFact[] facts)
+        {
+            var state = new UiStateSnapshot("Owner", "one", 1, true, facts);
+            var request = new UiStateRequest("Amount", null, UiOperationTimeoutBudget.Start(5000, "visibility"), false);
+            return request.Observe(definition, "window", static (_, id, _, _) => id,
+                id => id == "Owner" ? state.Stamp : state.ToAutomationValue(), static _ => true,
+                columnVisible: (_, _) => native);
+        }
+
+        var hidden = UiStateFact.Column("Grid", "Amount", false);
+        var other = UiStateFact.Column("OtherGrid", "Amount", false);
+        foreach (var native in new NativeColumnVisibility?[] { NativeColumnVisibility.Missing, null })
+        {
+            await Assert.That(Read(native, other).Value).IsNull();
+            await Assert.That(Read(native, hidden).Value).IsEqualTo(false);
+            await Assert.That(() => Read(native, hidden, hidden))
+                .Throws<InvalidOperationException>().WithMessageContaining("duplicate facts");
+        }
+        await Assert.That(() => Read(NativeColumnVisibility.Visible, hidden))
+            .Throws<InvalidOperationException>().WithMessageContaining("conflicts");
+        await Assert.That(() => Read(NativeColumnVisibility.Missing, hidden with { Value = true }))
+            .Throws<InvalidOperationException>().WithMessageContaining("missing from the grid schema");
+    }
+
+    [Test]
     public async Task CellReadOnly_UsesPublishedRuleWithoutQueryingColumnVisibility()
     {
         var row = GridRowSelector.ByCell("Id", "42");
@@ -621,7 +655,7 @@ public sealed class UiPageExtensionsTests
                 .IdentifyRowsBy("Id")
         };
         var request = new UiStateRequest("Amount", row, UiOperationTimeoutBudget.Start(5000, "read-only"), null);
-        var result = request.Observe(definition, "window", static (_, id, _) => id,
+        var result = request.Observe(definition, "window", static (_, id, _, _) => id,
             id => id == "Owner" ? state.Stamp : state.ToAutomationValue(), static _ => true,
             columnVisible: static (_, _) => throw new InvalidOperationException("Ambiguous native column."));
 
@@ -645,8 +679,8 @@ public sealed class UiPageExtensionsTests
             return state.ToAutomationValue();
         }
         UiStateObservation Read() => request.Observe(definition, "window",
-            (_, id, _) => id == "SaveButton" && state.Revision == 2 ? throw new InvalidOperationException("ambiguous") : id,
-            Status, static _ => null, first: static (_, id, _) => id);
+            (_, id, _, _) => id == "SaveButton" && state.Revision == 2 ? throw new InvalidOperationException("ambiguous") : id,
+            Status, static _ => null, first: static (_, id, _, _) => id);
 
         await Assert.That(Read().Value).IsEqualTo(false);
         await Assert.That(Read().Value).IsNull();
@@ -654,6 +688,216 @@ public sealed class UiPageExtensionsTests
         state = state with { Revision = 2, Facts = [UiStateFact.Visible("SaveButton", true)] };
         var error = Assert.Throws<InvalidOperationException>(() => Read());
         await Assert.That(error.Message).Contains("ambiguous");
+    }
+
+    [Test]
+    public async Task WaitUntilExists_RequiresAnExplicitCurrentAbsenceAndDoesNotChangeVisibility()
+    {
+        var reads = 0;
+        var page = new StatePage(new StateResolver(() =>
+        {
+            var n = ++reads;
+            var state = new UiStateSnapshot("Owner", "one", n, n != 1, n switch
+            {
+                2 => [],
+                3 => [UiStateFact.Visible("SaveButton", false, UiControlType.Button)],
+                _ => [UiStateFact.Absent("SaveButton", UiControlType.Button)]
+            });
+            return (state, n == 4 ? (state with { Revision = 5 }).Stamp : state.Stamp);
+        }).WithStateSource("Owner", "Status", "SaveButton"));
+        page.WaitUntilExists(p => p.SaveButton, false);
+        await Assert.That(reads).IsEqualTo(5);
+        var failure = Assert.Throws<UiOperationException>(() => page.ReadIsVisible(p => p.SaveButton));
+        await Assert.That(failure.Message).Contains("absent control");
+    }
+
+    [Test]
+    public async Task WaitUntilExists_RejectsReusedStateRevision()
+    {
+        var first = true;
+        var page = new StatePage(new StateResolver(() =>
+        {
+            var state = new UiStateSnapshot("Owner", "one", 1, true,
+                [first ? UiStateFact.Visible("SaveButton", false, UiControlType.Button)
+                    : UiStateFact.Absent("SaveButton", UiControlType.Button)]);
+            first = false;
+            return (state, state.Stamp);
+        }).WithStateSource("Owner", "Status", "SaveButton"));
+        var failure = Assert.Throws<UiOperationException>(() => page.WaitUntilExists(p => p.SaveButton, false));
+        await Assert.That(failure.Message).Contains("revision");
+    }
+
+    [Test]
+    public async Task WaitUntilExists_RejectsConflictingPublicationAndChangedScope()
+    {
+        var snapshot = new UiStateSnapshot("Owner", "one", 1, true,
+            [UiStateFact.Absent("AgreeCheck", UiControlType.CheckBox)]);
+        var page = new StatePage(new StateResolver(() => (snapshot, snapshot.Stamp))
+            .WithStateSource("Owner", "Status", "AgreeCheck"));
+        var conflict = Assert.Throws<UiOperationException>(() => page.WaitUntilExists(p => p.AgreeCheck, false));
+        await Assert.That(conflict.Message).Contains("conflicts");
+        var calls = 0;
+        var changed = new ManualPage(new PresenceResolver(id => id == "Host" ? (++calls == 1 ? "one" : "another") : null));
+        var failure = Assert.Throws<UiOperationException>(() => changed.WaitUntilExists(p => p.Status, false));
+        await Assert.That(failure.Message).Contains("changed");
+    }
+
+    [Test]
+    public async Task WaitUntilExists_OnlyUsesTheRegisteredNotificationRootAndOriginalScope()
+    {
+        var reads = new List<string>();
+        var root = new UiControlDefinition("Toast", UiControlType.AutomationElement, "Notification", FallbackToName: false)
+            { Scope = new("Area", FallbackToName: false) };
+        var resolver = new PresenceResolver(id =>
+        {
+            reads.Add(id);
+            return id == "Area" ? id : null;
+        });
+        var page = new ManualPage(resolver.WithNotification(root, NotificationControlParts.ByAutomationIds("Text", "Close")));
+        System.Linq.Expressions.Expression<Func<ManualPage, IUiControl>> selector = p => p.Toast;
+        page.WaitUntilExists(selector, false);
+        await Assert.That(string.Join(",", reads)).IsEqualTo("Area,Notification,Area");
+    }
+
+    [Test]
+    public async Task WaitUntilExists_KeepsLegacyTimeoutAndSupportsExplicitTrue()
+    {
+        var page = new DiagnosticsPage(new FakeResolver(("ResultLabel", new FakeLabelControl("ResultLabel", "Ready"))));
+        var same = page.WaitUntilExists(p => p.ResultLabel).WaitUntilExists(p => p.ResultLabel, 1000)
+            .WaitUntilExists(p => p.ResultLabel, timeoutMs: 1000).WaitUntilExists(p => p.ResultLabel, expected: true);
+        await Assert.That(ReferenceEquals(same, page)).IsTrue();
+    }
+
+    [Test]
+    public async Task WaitUntilExists_AlreadyMissingDoesNotWaitForAppearance()
+    {
+        var queries = 0;
+        var page = new DiagnosticsPage(new PresenceResolver(id => ++queries == 1 && id == "ResultLabel"
+            ? null : throw new InvalidOperationException("Unexpected lookup.")));
+        await Assert.That(ReferenceEquals(page.WaitUntilExists(p => p.ResultLabel, false), page)).IsTrue();
+        await Assert.That(queries).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task WaitUntilExists_RetriesDetachedAndTransientUiaThenWaitsThroughReplacement()
+    {
+        var queries = 0;
+        var page = new DiagnosticsPage(new PresenceResolver(_ => ++queries switch
+        {
+            1 => throw new UiControlResolutionException(UiControlResolutionFailure.Detached, "detached"),
+            2 => throw new System.Runtime.InteropServices.COMException("UIA", unchecked((int)0x80004005)),
+            3 => "hidden",
+            4 => "replacement",
+            _ => null
+        }));
+        page.WaitUntilExists(p => p.ResultLabel, false, timeoutMs: 2000);
+        await Assert.That(queries).IsEqualTo(5);
+    }
+
+    [Test]
+    public async Task WaitUntilExists_DoesNotAcceptUnclassifiedFailuresOrCancellation()
+    {
+        foreach (var error in new Exception[] { new InvalidOperationException("Control not found"),
+            new System.Runtime.InteropServices.COMException("access denied", unchecked((int)0x80070005)) })
+        {
+            var page = new DiagnosticsPage(new PresenceResolver(_ => throw error));
+            var failed = Assert.Throws<UiOperationException>(() => page.WaitUntilExists(p => p.ResultLabel, false));
+            await Assert.That(ReferenceEquals(failed.InnerException, error)).IsTrue();
+            await Assert.That(failed.Message).Contains("ResultLabel");
+            await Assert.That(failed.FailureContext.ExpectedValue).IsEqualTo("Exists=false");
+            await Assert.That(failed.FailureContext.LastObservedValue).Contains(error.Message);
+        }
+        var cancelled = new DiagnosticsPage(new PresenceResolver(_ => throw new OperationCanceledException()));
+        Assert.Throws<OperationCanceledException>(() => cancelled.WaitUntilExists(p => p.ResultLabel, false));
+    }
+
+    [Test]
+    public async Task WaitUntilExists_ReportsTheSelectedGetterAndDoesNotInventAManualLocator()
+    {
+        var resolver = new PresenceResolver(_ => throw new InvalidOperationException("lookup failed"));
+        var derived = new DerivedStatePage(resolver);
+        StatePage parent = derived;
+        var original = Assert.Throws<UiOperationException>(() => parent.WaitUntilExists(p => p.SaveButton, false));
+        var hidden = Assert.Throws<UiOperationException>(() => derived.WaitUntilExists(p => p.SaveButton, false));
+        var overridden = Assert.Throws<UiOperationException>(() => parent.WaitUntilExists(p => p.AgreeCheck, false));
+        await Assert.That(original.FailureContext.LocatorValue).IsEqualTo("SaveButton");
+        await Assert.That(hidden.FailureContext.LocatorValue).IsEqualTo("OtherSave");
+        await Assert.That(overridden.FailureContext.LocatorValue).IsEqualTo("OtherCheck");
+        var manual = new ManualPage(resolver);
+        var invalid = Assert.Throws<UiOperationException>(() => manual.WaitUntilExists(p => p.Empty, false));
+        await Assert.That(invalid.FailureContext.LocatorValue).IsNull();
+        var scoped = Assert.Throws<UiOperationException>(() => manual.WaitUntilExists(p => p.Status, false));
+        await Assert.That(scoped.FailureContext.LocatorValue).IsEqualTo("ActualId");
+        await Assert.That(scoped.FailureContext.ControlScope?.LocatorValue).IsEqualTo("Host");
+        var positive = Assert.Throws<UiOperationException>(() => manual.WaitUntilExists(p => p.Status, true));
+        await Assert.That(positive.FailureContext.LocatorValue).IsEqualTo("ActualId");
+        await Assert.That(positive.FailureContext.ControlScope?.LocatorValue).IsEqualTo("Host");
+        await Assert.That(positive.FailureContext.LastObservedValue).Contains("lookup failed");
+        StatePage manualOverride = new ManualOverridePage(resolver);
+        var failure = Assert.Throws<UiOperationException>(() => manualOverride.WaitUntilExists(p => p.AgreeCheck, false));
+        await Assert.That(failure.FailureContext.LocatorValue).IsEqualTo("ActualCheck");
+    }
+
+    private sealed class ManualOverridePage(IUiControlResolver resolver) : StatePage(resolver)
+    {
+        public override ICheckBoxControl AgreeCheck =>
+            Resolve<ICheckBoxControl>(new("AgreeCheck", UiControlType.CheckBox, "ActualCheck"));
+    }
+
+    [Test]
+    public async Task WaitUntilExists_RechecksOriginalScopeEvenWhenDetachedPublisherIsStillReadable()
+    {
+        var snapshot = new UiStateSnapshot("Owner", "one", 1, true,
+            [UiStateFact.Absent("ActualId", UiControlType.Label)]);
+        var definition = new UiControlDefinition("Status", UiControlType.Label, "ActualId")
+        {
+            ExistenceTargetType = typeof(ILabelControl), Scope = new("Host"),
+            StateSource = new("Owner", "Status", ["Status"])
+        };
+        var checks = 0;
+        var request = new UiStateRequest(null, null, UiOperationTimeoutBudget.Start(5000, "exists"), false)
+            { IsExistence = true };
+        var result = request.Observe(definition, "window", (_, id, _, _) => id switch
+        {
+            "Host" => ++checks == 1 ? "before" : "after",
+            "ActualId" => null,
+            _ => id
+        }, id => id == "Owner" ? snapshot.Stamp : snapshot.ToAutomationValue(), _ => null);
+        await Assert.That(result.Value).IsNull();
+        await Assert.That(result.Reason).Contains("changed");
+    }
+
+    [Test]
+    public async Task WaitUntilExists_DoesNotDropAnUnsupportedAdapter()
+    {
+        var page = new ManualPage(new PresenceResolver(_ => null).WithAdapters(new CustomStatusAdapter()));
+        var failed = Assert.Throws<UiOperationException>(() => page.WaitUntilExists(p => p.Status, false));
+        await Assert.That(failed.Message).Contains(nameof(CustomStatusAdapter));
+    }
+
+    private sealed class CustomStatusAdapter : IUiControlAdapter
+    {
+        public bool CanResolve(Type requestedType, UiControlDefinition definition) =>
+            requestedType == typeof(ILabelControl) && definition.PropertyName == "Status";
+        public object Resolve(Type requestedType, UiControlDefinition definition, IUiControlResolver innerResolver) =>
+            throw new InvalidOperationException("The adapter only supports input.");
+    }
+
+    private sealed class ManualPage(IUiControlResolver resolver) : UiPage(resolver)
+    {
+        public ILabelControl Empty => null!;
+        public INotificationControl Toast => Resolve<INotificationControl>(new("Toast", UiControlType.Notification, "LogicalId"));
+        public ILabelControl Status => Resolve<ILabelControl>(new("Status", UiControlType.Label, "ActualId")
+            { Scope = new("Host", FallbackToName: false) });
+    }
+
+    private sealed class PresenceResolver(Func<string, string?> find) : IUiControlResolver
+    {
+        public UiRuntimeCapabilities Capabilities { get; } = new("test-presence");
+
+        public TControl Resolve<TControl>(UiControlDefinition definition) where TControl : class =>
+            (TControl)(object)(UiStateProbe)(request => request.Observe(definition, "window",
+                (_, id, _, _) => find(id), _ => null, _ => false));
     }
 
     private sealed class StateResolver(Func<(UiStateSnapshot State, string FinalStamp)> next) : IUiControlResolver
@@ -675,7 +919,7 @@ public sealed class UiPageExtensionsTests
                     initial = false;
                     return state.Stamp;
                 }
-                return request.Observe(definition, "window", static (_, id, _) => id == "SaveButton" ? null : id,
+                return request.Observe(definition, "window", static (_, id, _, _) => id == "SaveButton" ? null : id,
                     Read, static _ => null);
             });
         }

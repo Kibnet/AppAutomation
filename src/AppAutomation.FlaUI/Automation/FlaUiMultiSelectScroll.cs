@@ -23,7 +23,7 @@ internal sealed class FlaUiMultiSelectScroll(
     internal double Minimum => minimum;
     internal double Maximum => maximum;
     internal double InitialTraversalIncrement => pixelsPerUnit > 0 ? step * FastTraversalScale : step;
-    internal bool CanIncreaseTraversalIncrement => scroll is null;
+    internal bool UsesRangeValue => scroll is null;
 
     internal double ReadPosition()
     {
@@ -40,7 +40,7 @@ internal sealed class FlaUiMultiSelectScroll(
     internal double? GetExpectedShift(double from, double to) =>
         pixelsPerUnit > 0 ? Math.Abs(to - from) * pixelsPerUnit : null;
 
-    internal bool TryStep(double from, bool forward, out double position, double? increment = null)
+    internal bool TryStep(double from, bool forward, out double position, double? increment = null, bool isProbe = false)
     {
         if (_useAbsoluteSteps)
         {
@@ -49,7 +49,7 @@ internal sealed class FlaUiMultiSelectScroll(
             // Avoid a final fractional-pixel step that could leave the same realized rows.
             var target = pixelsPerUnit > 0 && Math.Abs(boundary - from) <= distance * 1.1
                 ? boundary : Math.Clamp(from + (forward ? distance : -distance), minimum, maximum);
-            if (TrySetPosition(target) && WaitForPosition(p => Past(p, from, forward), out position))
+            if (TrySetPosition(target, isProbe) && WaitForPosition(p => Past(p, from, forward), out position))
                 return true;
             if (scroll is not null)
                 _useAbsoluteSteps = false;
@@ -101,7 +101,7 @@ internal sealed class FlaUiMultiSelectScroll(
     internal InvalidOperationException TraversalFailure(int stepNumber, double boundary, double from,
         string? reason = null, Exception? exception = null, bool attempted = true)
     {
-        var mode = scroll is null ? "RangeValue" : "ScrollPattern";
+        var mode = UsesRangeValue ? "RangeValue" : "ScrollPattern";
         exception ??= attempted ? _providerError : null;
         reason ??= exception is null ? "no scroll progress" : "UIA scroll operation failed";
         var operation = attempted ? _operation ?? "<none>" : "<none>";
@@ -138,9 +138,17 @@ internal sealed class FlaUiMultiSelectScroll(
     private bool Past(double position, double reference, bool forward) =>
         (forward ? position - reference : reference - position) > tolerance;
 
-    private bool TrySetPosition(double position) =>
-        _canSetPosition && (_canSetPosition = TryScroll(() => setPosition(position),
-            scroll is null ? "SetValue" : "SetScrollPercent", position));
+    private bool TrySetPosition(double position, bool isProbe = false)
+    {
+        if (!_canSetPosition)
+            return false;
+
+        var success = TryScroll(() => setPosition(position), UsesRangeValue ? "SetValue" : "SetScrollPercent", position);
+        // A failed reopen probe must not block recovery with a shorter step.
+        if (!success && !isProbe)
+            _canSetPosition = false;
+        return success;
+    }
 
     private bool WaitForPosition(Func<double, bool> isReady, out double position)
     {

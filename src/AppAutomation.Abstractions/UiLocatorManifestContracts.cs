@@ -29,6 +29,7 @@ public sealed record UiControlDefinition(
     // State probes must retain the registered scope and grid mapping without resolving a visible part.
     internal UiStateSource? StateSource { get; init; }
     internal GridAutomationDefinition? StateGrid { get; init; }
+    internal Type? ExistenceTargetType { get; init; }
 
     // An immediate filter can use a selectable list without a pending checkbox transaction.
     internal bool IsImmediateFilterItems { get; init; }

@@ -6,8 +6,25 @@ namespace AppAutomation.Recorder.Avalonia;
 
 internal sealed partial class RecorderStepFactory
 {
+    internal RecordedStep? CreateExistenceCheckPrototype(Control source)
+    {
+        if (TryCreateAssertionStep(source, RecorderAssertionMode.Exists) is not
+            { Success: true, Step: { ActionKind: RecordedActionKind.WaitUntilExists, CanPersist: true } step })
+            return null;
+
+        var control = step.Control;
+        if (control.ControlType != UiControlType.Notification && !OwnsStateLocator(source, control))
+            return null;
+
+        // Ordinary selectors were validated at capture. Only composite owners need a separate binding check.
+        if (control.ControlType is UiControlType.Notification or UiControlType.TimePicker
+            && !_selectorResolver.ResolveExisting(step, source).CanPersist)
+            return null;
+        return step;
+    }
+
     internal RecordedStep? CreateStateCheckPrototype(RecorderCheckTargetSelection selection,
-        Control hit, bool singlePath, out string? error)
+        Control hit, bool singlePath, RecordedControlDescriptor? captured, out string? error)
     {
         error = null;
         var value = selection.ValueSnapshot?.Prototype;
@@ -95,6 +112,8 @@ internal sealed partial class RecorderStepFactory
                 return null;
             }
         }
+        if (descriptor is null && captured?.ControlType == ClassifyControlType(source))
+            descriptor = captured;
         if (descriptor is null)
         {
             var locator = _selectorResolver.Resolve(source, ClassifyControlType(source));
@@ -108,11 +127,7 @@ internal sealed partial class RecorderStepFactory
 
         // A primitive value reader may inherit an ancestor's locator.
         // Its visibility would describe a different target.
-        if (!HasExactLocator(source, descriptor.LocatorKind, descriptor.LocatorValue)
-            && !IsRegisteredStateOwner(source, descriptor)
-            && !_options.LocatorAliases.Any(alias => alias.TargetLocatorKind == descriptor.LocatorKind
-                && alias.TargetLocatorValue.Trim() == descriptor.LocatorValue
-                && HasExactLocator(source, alias.SourceLocatorKind, alias.SourceLocatorValue)))
+        if (!OwnsStateLocator(source, descriptor))
         {
             error = "Select the control itself with a stable AutomationId or configured Name.";
             return null;
@@ -124,6 +139,13 @@ internal sealed partial class RecorderStepFactory
         }
         return StatePrototype(descriptor);
     }
+
+    private bool OwnsStateLocator(Control source, RecordedControlDescriptor descriptor) =>
+        HasExactLocator(source, descriptor.LocatorKind, descriptor.LocatorValue)
+        || IsRegisteredStateOwner(source, descriptor)
+        || _options.LocatorAliases.Any(alias => alias.TargetLocatorKind == descriptor.LocatorKind
+            && alias.TargetLocatorValue.Trim() == descriptor.LocatorValue
+            && HasExactLocator(source, alias.SourceLocatorKind, alias.SourceLocatorValue));
 
     private bool IsRegisteredStateOwner(Control source, RecordedControlDescriptor descriptor)
     {

@@ -75,7 +75,7 @@ internal static class RecorderStepEditService
             resolvedVariableName,
             step.StringValue,
             step.ItemValue,
-            step.BoolValue,
+            step.ActionKind == RecordedActionKind.WaitUntilExists ? step.BoolValue ?? true : step.BoolValue,
             step.IntValue,
             step.DoubleValue,
             step.NumericInputText,
@@ -602,7 +602,7 @@ internal static class RecorderStepEditService
             populatedKinds++;
         }
 
-        if (step.BoolValue.HasValue)
+        if (step.BoolValue.HasValue || step.ActionKind == RecordedActionKind.WaitUntilExists)
         {
             editKind = RecorderStepEditKind.Boolean;
             populatedKinds++;

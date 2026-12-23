@@ -138,6 +138,11 @@ public static partial class GridPresentationFixture
         var publication = "ready";
         addButton("SwitchPanel", () => { panel.IsVisible = !panel.IsVisible; save.IsVisible = !panel.IsVisible; });
         addButton("ToggleUnit", () => unit.IsVisible = !unit.IsVisible);
+        addButton("ToggleUnitInGrid", () =>
+        {
+            if (grid.Columns.Contains(unit)) grid.Columns.Remove(unit);
+            else grid.Columns.Add(unit);
+        });
         addButton("ToggleVolume", () => volume.IsVisible = !volume.IsVisible);
         addButton("MoveVolume", () => volume.VisibleIndex = 0);
         addButton("ScrollEnd", () =>
@@ -180,7 +185,7 @@ public static partial class GridPresentationFixture
             PublishVisibility(distant, UiControlType.Button);
             foreach (var table in new[] { grid, other })
             foreach (var field in new[] { "Unit", "Volume" })
-                facts.Add(UiStateFact.Column(AutomationProperties.GetAutomationId(table)!, field, table.Columns[field]!.IsVisible));
+                facts.Add(UiStateFact.Column(AutomationProperties.GetAutomationId(table)!, field, table.Columns[field]?.IsVisible == true));
 
             // Only a few addresses are published, but each count covers the entire current view.
             foreach (var group in View().GroupBy(row => (row.Area, Code: objectKeys ? GridRowObjectKey.Get(row) : row.Code)))
@@ -189,7 +194,7 @@ public static partial class GridPresentationFixture
                 var key = objectKeys
                     ? GridRowSelector.ByCell("RowKey", group.Key.Code)
                     : GridRowSelector.ByCell("Area", group.Key.Area).AndCell("Code", group.Key.Code);
-                foreach (var column in new[] { unit, volume })
+                foreach (var column in new[] { unit, volume }.Where(grid.Columns.Contains))
                     facts.Add(UiStateFact.Cell("PresentationGrid", key, column.FieldName!,
                         IsReadOnly(group.First(), column), group.Count()));
             }

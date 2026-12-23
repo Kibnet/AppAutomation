@@ -213,6 +213,14 @@ In **Check**, choose **Visible** for a control or column header, or **Read-only*
 
 Use a page locator, the grid catalog and the complete row identity. If a typed control can disappear from the automation tree, publish its actual root type with its visibility. No interaction with the control is required. Missing peers, offscreen elements and disabled controls cannot prove that a target is hidden or read-only. Where UI Automation cannot report the actual state, bind a dedicated source with `WithStateSource`. The [sample](../../sample/DotnetDebug.Avalonia/GridPresentationFixture.State.cs) and its [shared page](../../sample/DotnetDebug.AppAutomation.Authoring/Pages/GridStatePage.cs) show both ends of the contract.
 
+If a layout hides a column by removing it from `Columns`, keep its key in the grid catalog and publish `UiStateFact.Column("GridId", "Volume", false)` in the current ready snapshot. Both `ReadIsVisible` and `WaitUntilIsVisible` use that fact. A missing column or UIA header alone does not establish that it is hidden.
+
+## 13. Wait for appearance or removal
+
+While recording, select **Check**, point to the control, choose **Exists…**, then **True** (appearance, default) or **False** (removal) and **Add**. **Edit** changes the expectation. Capture a transient control while it is present, then move the wait after the action that removes it. **Ctrl+Shift+F** still records the positive wait directly.
+
+`Page.WaitUntilExists(p => p.Status, false)` does not require the control to appear first. Hidden, disabled or offscreen controls still exist. Headless checks attached controls. UI Automation may omit hidden controls entirely, so FlaUI requires explicit confirmation of absence via `WithStateSource` and `UiStateFact.Absent`. A missing fact, stale snapshot or missing window is not confirmation. See the [publisher](../../sample/DotnetDebug.Avalonia/MainWindow.axaml.cs) and [binding](../../sample/DotnetDebug.AppAutomation.Authoring/Pages/MainWindowPage.cs).
+
 ## Русская версия
 
 [English](#appautomation-advanced-integration) | **Русский**
@@ -540,6 +548,7 @@ await Assert.That(Page.ReadIsReadOnly(static page => page.Table, row, "Unit")).I
 
 - `row` — ранее привязанный ключ конкретной строки. Для составного ключа нужны все поля из `IdentifyRowsBy`. Номер строки и текст заголовка не являются адресом.
 - `IsVisible` проверяет видимость элемента с учётом родителей или столбца в готовой таблице, а не попадание в экран. У таблицы может быть ноль строк. `IsReadOnly` проверяет режим самой ячейки без открытия редактора, а не доступность таблицы.
+- Если разметка скрывает столбец, удаляя его из `Columns`, оставьте ключ в каталоге таблицы и публикуйте `UiStateFact.Column("GridId", "Volume", false)` в актуальном готовом снимке. Этот факт читают и `ReadIsVisible`, и `WaitUntilIsVisible`. Одного отсутствия столбца или его заголовка в UIA недостаточно.
 - Headless может прочитать видимость элемента и однозначно найденного столбца напрямую. Во FlaUI отсутствие элемента или заголовка в UIA не отличает скрытие от виртуализации. Для скрытых целей во FlaUI, столбцов во FlaUI и правил отдельных ячеек в обоих режимах подключите источник состояния.
 
 ```csharp
@@ -563,3 +572,31 @@ AutomationProperties.SetItemStatus(status, state.ToAutomationValue());
 ```
 
 `instanceId` уникален для экземпляра владельца; `revision` возрастает при изменениях. Публикуйте только нужные технические ключи, без содержимого ячеек. `matchCount` — число совпадений **во всей текущей выборке**, включая строки за экраном. Не выводите режим ячейки только из флага столбца, если действует правило для строки. При отсутствии факта исполнитель не подставит False. См. [стенд](../../sample/DotnetDebug.Avalonia/GridPresentationFixture.State.cs) и [общий сценарий](../../sample/DotnetDebug.AppAutomation.Authoring/Pages/GridStatePage.cs).
+
+## 14. Ожидание появления и удаления
+
+При записи нажмите **Check**, укажите элемент в приложении и выберите **Exists…**. Оставьте **True** для появления или выберите **False** для удаления, затем **Add**. Если индикатор исчезает быстро, укажите его заранее и переместите шаг после действия, которое его удалит. Значение можно изменить в **Edit**. **Ctrl+Shift+F** по-прежнему добавляет ожидание появления без диалога.
+
+```csharp
+Page.WaitUntilExists(static page => page.DelayedStatusLabel);
+Page.WaitUntilExists(static page => page.DelayedStatusLabel, false);
+```
+
+Это два отдельных примера. Для False не нужно сначала ждать True. Шаг не доказывает завершение операции, которая ещё не успела начаться. Существующие вызовы с числом вторым аргументом задают таймаут, как прежде. Лимит по умолчанию — 5000 мс.
+
+Headless ищет присоединённые элементы, включая скрытые. В UI Automation скрытый элемент может пропасть из дерева. Поэтому во FlaUI одного отсутствия узла недостаточно: для False подключите источник состояния по **AutomationId**. Укажите адрес реального корня, а не произвольное имя поля. Пример для [стенда](../../sample/DotnetDebug.Avalonia/MainWindow.axaml.cs):
+
+```csharp
+// При настройке страницы
+resolver = resolver.WithStateSource("DelayedStatusScope", "ShowDelayedStatusButton", "DelayedStatusLabel");
+
+// В приложении: при создании области и каждом изменении состава/видимости
+var fact = label is null
+    ? UiStateFact.Absent("DelayedStatusLabel", UiControlType.Label)
+    : UiStateFact.Visible("DelayedStatusLabel", label.IsEffectivelyVisible, UiControlType.Label);
+var snapshot = new UiStateSnapshot("DelayedStatusScope", instanceId, ++revision, true, [fact]);
+AutomationProperties.SetItemStatus(status, snapshot.ToAutomationValue());
+AutomationProperties.SetItemStatus(scope, snapshot.Stamp);
+```
+
+Публикуйте `Absent` только после удаления последнего экземпляра. Для скрытого или отключённого контрола публикуйте его фактическую видимость. Отсутствие факта, устаревшие данные, потеря окна и ошибка поиска не подтверждают удаление. Если элемент только скрывается, выбирайте **Visible… → False**.

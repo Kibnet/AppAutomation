@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
+using AppAutomation.Abstractions;
 using Avalonia.Automation;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
@@ -46,6 +48,8 @@ public partial class MainWindow : Window
     private readonly List<string> _computationHistory = [];
     private string _historyFilter = string.Empty;
     private int _delayedStatusRequestVersion;
+    private readonly string _statusOwner = Guid.NewGuid().ToString("N");
+    private long _statusRevision;
 
     public MainWindow()
     {
@@ -71,6 +75,8 @@ public partial class MainWindow : Window
             return;
         }
         DataContext = _viewModel;
+        AutomationProperties.SetAccessibilityView(DelayedStatusScope, AccessibilityView.Control);
+        PublishDelayedStatus();
         if (Environment.GetEnvironmentVariable(GridSortFixture.EnvironmentVariable) is { Length: > 0 } gridSortStart)
         {
             var sortTab = GridSortFixture.CreateTab(gridSortStart);
@@ -677,6 +683,7 @@ public partial class MainWindow : Window
     {
         var requestVersion = ++_delayedStatusRequestVersion;
         DelayedStatusHost.Children.Clear();
+        PublishDelayedStatus();
 
         await Task.Delay(DelayedStatusDelay).ConfigureAwait(false);
         await Dispatcher.InvokeAsync(() => AddDelayedStatusLabel(requestVersion));
@@ -697,6 +704,17 @@ public partial class MainWindow : Window
         AutomationProperties.SetAutomationId(label, "DelayedStatusLabel");
         AutomationProperties.SetName(label, "Delayed status ready");
         DelayedStatusHost.Children.Add(label);
+        PublishDelayedStatus();
+    }
+
+    private void PublishDelayedStatus()
+    {
+        var fact = DelayedStatusHost.Children.Count == 0
+            ? UiStateFact.Absent("DelayedStatusLabel", UiControlType.Label)
+            : UiStateFact.Visible("DelayedStatusLabel", DelayedStatusHost.Children[0].IsEffectivelyVisible, UiControlType.Label);
+        var snapshot = new UiStateSnapshot("DelayedStatusScope", _statusOwner, ++_statusRevision, true, [fact]);
+        AutomationProperties.SetItemStatus(ShowDelayedStatusButton, snapshot.ToAutomationValue());
+        AutomationProperties.SetItemStatus(DelayedStatusScope, snapshot.Stamp);
     }
 
     private void OnBuildSeriesClick(object? sender, RoutedEventArgs e)

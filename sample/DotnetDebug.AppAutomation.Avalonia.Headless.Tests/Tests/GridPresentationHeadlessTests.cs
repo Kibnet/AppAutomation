@@ -3,6 +3,7 @@ using AppAutomation.Abstractions;
 using AppAutomation.Avalonia.Headless.Automation;
 using AppAutomation.Avalonia.Headless.Session;
 using Avalonia.Automation;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
 using DotnetDebug.AppAutomation.Authoring.Pages;
@@ -17,10 +18,110 @@ namespace DotnetDebug.AppAutomation.Avalonia.Headless.Tests.Tests.UIAutomationTe
 public sealed class GridPresentationHeadlessTests
 {
     [Test]
+    public async Task WaitUntilExists_RejectsDifferentScopesMatchingIdAndName()
+    {
+        using var fixture = Launch();
+        var (byId, byName) = HeadlessRuntime.Dispatch(() =>
+        {
+            var first = new StackPanel();
+            var second = new StackPanel();
+            var label = new Label { Content = "Loading" };
+            AutomationProperties.SetAutomationId(first, "StatusPanel");
+            AutomationProperties.SetName(second, "StatusPanel");
+            AutomationProperties.SetAutomationId(label, "Loading");
+            second.Children.Add(label);
+            fixture.Window.Content = new StackPanel { Children = { first, second } };
+            fixture.Window.UpdateLayout();
+            return (first, second);
+        });
+        fixture.Page.WaitUntilExists(p => p.Loading);
+        await Assert.That(() => fixture.Page.WaitUntilExists(p => p.Loading, false))
+            .Throws<UiOperationException>().WithMessageContaining("Ambiguous");
+
+        HeadlessRuntime.Dispatch(() =>
+        {
+            AutomationProperties.SetName(byName, "Other");
+            AutomationProperties.SetName(byId, "StatusPanel");
+        });
+        fixture.Page.WaitUntilExists(p => p.Loading, false);
+    }
+
+    [Test]
+    public async Task WaitUntilExists_DistinguishesHiddenFromRemovedInTheSameScope()
+    {
+        using var fixture = Launch(stateMode: "named");
+        var page = new GridStatePage(new HeadlessControlResolver(fixture.Window));
+        var hidden = Assert.Throws<UiOperationException>(() =>
+            page.WaitUntilExists(p => p.SaveButton, false, timeoutMs: 600));
+        await Assert.That(hidden.FailureContext.LastObservedValue).IsEqualTo("present");
+        var peerState = HeadlessRuntime.Dispatch(() =>
+        {
+            var save = fixture.Window.GetVisualDescendants().OfType<Button>()
+                .Single(c => AutomationProperties.GetAutomationId(c) == "StateSave");
+            var host = (Panel)save.Parent!;
+            var peer = ControlAutomationPeer.CreatePeerForElement(host);
+            bool Listed() => peer.GetChildren().Any(p => p.GetAutomationId() == "StateSave");
+            var before = Listed();
+            host.Children.Remove(save);
+            return (before, after: Listed(), attached: save.IsAttachedToVisualTree());
+        });
+        Console.WriteLine($"Avalonia peer list: hidden={peerState.before}, removed={peerState.after}");
+        await Assert.That(peerState.attached).IsFalse();
+        page.WaitUntilExists(p => p.SaveButton, false);
+    }
+
+    [Test]
+    public async Task WaitUntilExists_UsesTheLastAttachedNotificationAndHonorsNameLookup()
+    {
+        using var fixture = Launch(stateMode: "named");
+        var (panel, first, second) = HeadlessRuntime.Dispatch(() =>
+        {
+            var parent = fixture.Window.GetVisualDescendants().OfType<StackPanel>()
+                .Single(c => AutomationProperties.GetAutomationId(c) == "StatePanel");
+            Border Add()
+            {
+                var toast = new Border();
+                AutomationProperties.SetAutomationId(toast, "ToastRoot");
+                parent.Children.Add(toast);
+                return toast;
+            }
+            return (parent, Add(), Add());
+        });
+        var page = new NotificationPage(new HeadlessControlResolver(fixture.Window));
+        foreach (var item in new[] { first, second })
+        {
+            var present = Assert.Throws<UiOperationException>(() => page.WaitUntilExists(p => p.Toast, false, 500));
+            await Assert.That(present.FailureContext.LastObservedValue).IsEqualTo("present");
+            await Assert.That(present.FailureContext.LocatorValue).IsEqualTo("ToastRoot");
+            HeadlessRuntime.Dispatch(() => panel.Children.Remove(item));
+        }
+        page.WaitUntilExists(p => p.Toast, false);
+        HeadlessRuntime.Dispatch(() => AutomationProperties.SetName(panel, "Status"));
+        page.WaitUntilExists(p => p.Named);
+        var named = Assert.Throws<UiOperationException>(() => page.WaitUntilExists(p => p.Named, false, 500));
+        await Assert.That(named.FailureContext.LastObservedValue).IsEqualTo("present");
+    }
+
+    private sealed class NotificationPage(IUiControlResolver resolver) : UiPage(resolver.WithNotification(
+        new UiControlDefinition("Toast", UiControlType.AutomationElement, "ToastRoot", FallbackToName: false),
+        NotificationControlParts.ByAutomationIds("Part")))
+    {
+        public INotificationControl Toast => Resolve<INotificationControl>(new("Toast", UiControlType.Notification, "Alias"));
+        public IUiControl Named => Resolve<IUiControl>(
+            new("Named", UiControlType.AutomationElement, "status", UiLocatorKind.Name));
+    }
+
+    [Test]
+    public Task WaitUntilExists_RequiresRemovalOfExistingControls() => VerifyState(page => page.VerifyExistence());
+
+    [Test]
     public Task StateOfElements() => VerifyState(page => page.VerifyElements());
 
     [Test]
     public Task StateOfColumns() => VerifyState(page => page.VerifyColumns());
+
+    [Test]
+    public Task StateOfRemovedColumn() => VerifyState(page => page.VerifyRemovedColumn());
 
     [Test]
     public Task StateOfCells() => VerifyState(page => page.VerifyCells());
@@ -43,6 +144,10 @@ public sealed class GridPresentationHeadlessTests
         var row = GridRowSelector.ByCell("Area", "east").AndCell("Code", "A");
         await Assert.That(() => page.ReadIsReadOnly(static p => p.Table, row, "Unit"))
             .Throws<UiOperationException>().WithMessageContaining("WithStateSource");
+
+        page.ClickButton(p => p.ToggleUnitInGrid);
+        await Assert.That(() => page.WaitUntilIsVisible(p => p.Table, "Unit", false))
+            .Throws<UiOperationException>().WithMessageContaining("missing from the grid schema");
     }
 
     [Test]
@@ -60,6 +165,7 @@ public sealed class GridPresentationHeadlessTests
             {
                 Binding = new global::Avalonia.Data.Binding("Volume"), SortMemberPath = "Rank", IsVisible = false
             });
+            grid.Columns.Add(new DataGridTextColumn { Binding = new global::Avalonia.Data.Binding("Unit") });
             AutomationProperties.SetAutomationId(grid, "PresentationGrid");
             var row = new StackPanel();
             var cell = new TextBox();
@@ -76,6 +182,8 @@ public sealed class GridPresentationHeadlessTests
             .WithGridAutomation(GridPresentationFixture.CreateStateCatalog(false));
         var page = new GridStatePage(resolver);
         await Assert.That(page.ReadIsVisible(static p => p.Table, "Volume")).IsFalse();
+        await Assert.That(() => page.ReadIsVisible(p => p.Table, "Unit"))
+            .Throws<UiOperationException>().WithMessageContaining("Ambiguous source column");
         await Assert.That(page.ReadIsVisible(static p => p.OtherTable)).IsTrue();
         var composite = new GridStatePage(resolver.WithSingleSelect(nameof(GridStatePage.Composite),
             SingleSelectParts.ByAutomationIds("GridByName", "Items") with { FallbackToName = true }));
@@ -277,6 +385,8 @@ public sealed class GridPresentationHeadlessTests
 
     private sealed class Page(IUiControlResolver resolver) : UiPage(resolver)
     {
+        public ILabelControl Loading => Resolve<ILabelControl>(new(nameof(Loading), UiControlType.Label, "Loading")
+            { Scope = new("StatusPanel") });
         public IGridControl Table => Resolve<IGridControl>(new("PresentationGrid", UiControlType.Grid, "PresentationGrid"));
         public ILabelControl Opened => Resolve<ILabelControl>(new("Opened", UiControlType.Label, "PresentationOpenedRow"));
         public IButtonControl ReverseRows => Button("ReverseRows");

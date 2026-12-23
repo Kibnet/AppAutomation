@@ -228,7 +228,8 @@ internal sealed class RecorderSelectorResolver
             validation.MatchedControl,
             validation.Status,
             validation.Message,
-            validation.CanPersist);
+            validation.CanPersist,
+            validation.IsMissing);
     }
 
     internal RecordedStep ConfirmRestoredValueName(RecordedStep step)
@@ -471,6 +472,7 @@ internal sealed class RecorderSelectorResolver
         return notificationRoots.Length == 0
             ? InvalidExistingControl(
                 $"Selector '{step.Control.LocatorKind}:{step.Control.LocatorValue}' could not be re-resolved in the current visual tree.")
+                with { IsMissing = true }
             : new ExistingControlResolutionResult(
                 true,
                 notificationRoots[0],
@@ -576,7 +578,8 @@ internal sealed class RecorderSelectorResolver
                 RecorderValidationStatus.Invalid,
                 $"Selector '{locatorKind}:{locatorValue}' could not be re-resolved in the current visual tree.",
                 false,
-                null);
+                null,
+                IsMissing: true);
         }
 
         if (matches.Length > 1)
@@ -880,7 +883,8 @@ internal sealed class RecorderSelectorResolver
         RecorderValidationStatus Status,
         string? Message,
         bool CanPersist,
-        Control? MatchedControl)
+        Control? MatchedControl,
+        bool IsMissing = false)
     {
         public bool Success => MatchedControl is not null || !CanPersist;
     }
@@ -890,5 +894,6 @@ internal sealed class RecorderSelectorResolver
         Control? MatchedControl,
         RecorderValidationStatus ValidationStatus,
         string? ValidationMessage,
-        bool CanPersist);
+        bool CanPersist,
+        bool IsMissing = false);
 }

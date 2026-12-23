@@ -10,10 +10,44 @@ namespace AppAutomation.Avalonia.Headless.Automation;
 public sealed partial class HeadlessControlResolver
 {
     private UiStateProbe CreateStateProbe(UiControlDefinition definition) =>
-        request => HeadlessRuntime.Dispatch(() => request.Observe<Control>(definition, _window.Native,
-            FindStateElement, AutomationProperties.GetItemStatus, control => StateVisibility(control, definition),
-            HeadlessGridRuntimeAccess.ReadColumnVisibility,
-            (parent, locator, kind) => StateElements(parent, locator, kind).FirstOrDefault()));
+        request => HeadlessRuntime.Dispatch(() =>
+        {
+            var window = _window.Native;
+            void VerifyWindow()
+            {
+                if (request.IsExistence && (!window.IsVisible || !window.IsAttachedToVisualTree()))
+                    throw new InvalidOperationException("The search window is not available.");
+            }
+
+            VerifyWindow();
+            var result = request.Observe<Control>(definition, window,
+                request.IsExistence ? FindAttached : FindStateElement,
+                AutomationProperties.GetItemStatus, control => StateVisibility(control, definition),
+                HeadlessGridRuntimeAccess.ReadColumnVisibility,
+                (parent, locator, kind, _) => StateElements(parent, locator, kind).FirstOrDefault());
+            VerifyWindow();
+            return result;
+
+            Control? FindAttached(Control parent, string locator, UiLocatorKind kind, bool includeName)
+            {
+                var normalized = locator.Trim();
+                var scoped = definition.Scope is not null;
+                var address = new UiControlScope(normalized, kind, includeName);
+                var byName = kind == UiLocatorKind.Name && definition.LocatorKind == UiLocatorKind.Name;
+                var condition = CreateCondition(locator, kind);
+                bool Matches(Control c) => scoped ? MatchesLocator(c, address) : condition.Match(c)
+                    || byName && string.Equals(AutomationProperties.GetName(c) ?? c.Name, normalized, StringComparison.OrdinalIgnoreCase)
+                    || normalized != locator && MatchesLocator(c, address);
+                // Open popup children can be attached to a different visual root. Ignore detached
+                // controls retained by templates and items; neither visibility nor enabled is a filter.
+                var matches = Internal.AutomationModel.ControlTree.EnumerateDescendants(parent).Prepend(parent)
+                    .Where(c => c.IsAttachedToVisualTree() && Matches(c)).Take(2).ToArray();
+                if (matches.Length > 1 && !(definition.ExistenceTargetType == typeof(INotificationControl)
+                    && locator == definition.LocatorValue && locator != definition.Scope?.LocatorValue))
+                    throw new InvalidOperationException($"Ambiguous control '{locator}' in the current scope.");
+                return matches.FirstOrDefault();
+            }
+        });
 
     private static bool StateVisibility(Control control, UiControlDefinition definition)
     {
@@ -62,7 +96,7 @@ public sealed partial class HeadlessControlResolver
         return parent.GetVisualDescendants().OfType<Control>().Prepend(parent).Where(condition.Match);
     }
 
-    private Control? FindStateElement(Control parent, string locator, UiLocatorKind kind)
+    private Control? FindStateElement(Control parent, string locator, UiLocatorKind kind, bool _)
     {
         var matches = StateElements(parent, locator, kind).Take(2).ToArray();
         if (matches.Length > 1)

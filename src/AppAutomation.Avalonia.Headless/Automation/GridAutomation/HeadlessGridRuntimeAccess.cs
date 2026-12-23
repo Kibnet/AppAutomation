@@ -32,18 +32,19 @@ internal static class HeadlessGridRuntimeAccess
 
     public static string[] ReadColumnNames(Control grid) => ReadColumnMetadata(grid).Names;
 
-    internal static bool? ReadColumnVisibility(Control grid, GridColumnDefinition column)
+    internal static NativeColumnVisibility? ReadColumnVisibility(Control grid, GridColumnDefinition column)
     {
         if (!GridPropertyValueReader.TryReadProperty(grid, "Columns", out var columns) || columns is not IEnumerable items)
             return null;
 
         var matches = items.Cast<object>().Where(item =>
             GridPropertyValueReader.ReadColumnSourceField(item) == column.SourceFieldName).Take(2).ToArray();
-        if (matches.Length != 1)
-            throw new InvalidOperationException(matches.Length == 0
-                ? $"Source column for '{column.LogicalName}' is missing from the grid schema."
-                : $"Ambiguous source column for '{column.LogicalName}'.");
-        return GridPropertyValueReader.TryReadProperty(matches[0], "IsVisible", out var flag) ? flag as bool? : null;
+        if (matches.Length == 0) return NativeColumnVisibility.Missing;
+        if (matches.Length > 1)
+            throw new InvalidOperationException($"Ambiguous source column for '{column.LogicalName}'.");
+        if (!GridPropertyValueReader.TryReadProperty(matches[0], "IsVisible", out var flag) || flag is not bool visible)
+            return null;
+        return visible ? NativeColumnVisibility.Visible : NativeColumnVisibility.Hidden;
     }
 
     public static (string[] Names, string[] Fields) ReadColumnMetadata(Control grid)
