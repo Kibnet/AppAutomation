@@ -1,4 +1,6 @@
 using AppAutomation.Abstractions;
+using AppAutomation.FlaUI.Input;
+using AppAutomation.Windows.Media;
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Definitions;
 
@@ -7,10 +9,86 @@ namespace AppAutomation.FlaUI.Automation;
 public sealed partial class FlaUiControlResolver
 {
     private UiStateProbe CreateStateProbe(UiControlDefinition definition) =>
-        request => request.Observe<AutomationElement>(definition, _window, FindStateElement,
-            element => element.Properties.ItemStatus.ValueOrDefault,
-            element => StateVisibility(element, definition),
-            first: (parent, locator, kind) => parent.FindFirst(TreeScope.Subtree, CreateCondition(locator, kind)));
+        request => request.IsExistence ? ObserveExistence(request, definition)
+            : request.Observe<AutomationElement>(definition, _window, FindStateElement,
+                element => element.Properties.ItemStatus.ValueOrDefault,
+                element => StateVisibility(element, definition),
+                first: (parent, locator, kind, _) => parent.FindFirst(TreeScope.Subtree, CreateCondition(locator, kind)));
+
+    private UiStateObservation ObserveExistence(UiStateRequest request, UiControlDefinition definition)
+    {
+        var borrowed = BorrowedWindowScope.Current;
+        borrowed?.Verify();
+        var handle = _window.Properties.NativeWindowHandle.Value;
+        var process = _window.Properties.ProcessId.Value;
+        var original = Identity(_window);
+        VerifyWindow();
+        try
+        {
+            var roots = OwnedRoots();
+            var result = request.Observe<AutomationElement>(definition, _window, Find,
+                element => element.Properties.ItemStatus.Value,
+                element => StateVisibility(element, definition), identity: Identity);
+            if (result.Value == false && definition.StateSource is null)
+                throw new NotSupportedException("UI Automation may omit hidden controls. Confirm absence with WithStateSource and UiStateFact.Absent.");
+            if (result.Value == false && !roots.Keys.ToHashSet().SetEquals(OwnedRoots().Keys))
+                return new(null, "The set of owned windows changed during observation.");
+            return result;
+
+            AutomationElement? Find(AutomationElement parent, string locator, UiLocatorKind kind, bool includeName)
+            {
+                var condition = CreateLocatorCondition(_conditionFactory, locator, kind, includeName);
+                IEnumerable<AutomationElement> search = ReferenceEquals(parent, _window) ? roots.Values : [parent];
+                // Never use the interaction path's TryRead/IsOffscreen filters for a negative assertion.
+                var matches = search.SelectMany(root => root.FindAll(TreeScope.Subtree, condition))
+                    .DistinctBy(Identity).Take(2).ToArray();
+                if (matches.Length > 1 && !(definition.ExistenceTargetType == typeof(INotificationControl)
+                    && locator == definition.LocatorValue && locator != definition.Scope?.LocatorValue))
+                    throw new InvalidOperationException($"Ambiguous control '{locator}' in the current scope.");
+                return matches.FirstOrDefault();
+            }
+        }
+        finally
+        {
+            VerifyWindow();
+        }
+
+        static string Identity(AutomationElement element) =>
+            element.Properties.RuntimeId.Value is { Length: > 0 } id
+                ? string.Join(".", id) : throw new InvalidOperationException("The UIA element has no runtime identity.");
+
+        void VerifyWindow()
+        {
+            borrowed?.Verify(handle);
+            if (!ReferenceEquals(borrowed, BorrowedWindowScope.Current)
+                || handle == 0 || process <= 0 || WindowsPointerBackend.WindowProcess(handle) != process
+                || _window.Properties.NativeWindowHandle.Value != handle || Identity(_window) != original)
+                throw new InvalidOperationException("The original search window is not available.");
+        }
+
+        Dictionary<nint, AutomationElement> OwnedRoots()
+        {
+            var roots = new Dictionary<nint, AutomationElement>();
+            // Filter HWNDs before entering UIA. Even a process-filtered UIA query on the
+            // desktop can block on unrelated applications and exhaust the wait's budget.
+            var windows = new List<nint>();
+            if (!DesktopWindowOrder.TryRead(windows))
+                throw new InvalidOperationException("Cannot enumerate the current desktop.");
+            foreach (var hwnd in windows)
+            {
+                if (WindowsPointerBackend.WindowProcess(hwnd) != process
+                    || !BorrowedWindowScope.BelongsTo(hwnd, handle, process, borrowed))
+                    continue;
+                var root = hwnd == handle ? _window : _window.Automation.FromHandle(hwnd);
+                if (root.Properties.NativeWindowHandle.Value != hwnd || root.Properties.ProcessId.Value != process)
+                    throw new InvalidOperationException("Cannot verify ownership of a UIA window.");
+                roots.Add(hwnd, root);
+            }
+            if (!roots.ContainsKey(handle))
+                throw new InvalidOperationException("The search window is no longer on the desktop.");
+            return roots;
+        }
+    }
 
     private static bool? StateVisibility(AutomationElement element, UiControlDefinition definition)
     {
@@ -47,7 +125,7 @@ public sealed partial class FlaUiControlResolver
         return element.Properties.IsOffscreen.TryGetValue(out var offscreen) && !offscreen ? true : null;
     }
 
-    private AutomationElement? FindStateElement(AutomationElement parent, string locator, UiLocatorKind kind)
+    private AutomationElement? FindStateElement(AutomationElement parent, string locator, UiLocatorKind kind, bool _)
     {
         var matches = parent.FindAll(TreeScope.Subtree, CreateCondition(locator, kind));
         if (matches.Length > 1)

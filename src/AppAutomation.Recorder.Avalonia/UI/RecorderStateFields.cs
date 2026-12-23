@@ -11,11 +11,11 @@ internal sealed class RecorderStateFields : StackPanel
     private readonly CheckBox _wait;
 
     internal RecorderStateFields(string address, RecorderValueAccessorKind? accessor,
-        bool? expected, bool waitForValue)
+        bool? expected, bool waitForValue, bool exists = false)
     {
         Spacing = 6;
         Children.Add(new TextBlock { Name = "RecorderStateAddress", Text = address, TextWrapping = TextWrapping.Wrap });
-        var label = new TextBlock { Text = Label(accessor), FontWeight = FontWeight.SemiBold };
+        var label = new TextBlock { Text = exists ? "Wait until · Exists" : Label(accessor), FontWeight = FontWeight.SemiBold };
         Children.Add(label);
         _expected = new ComboBox
         {
@@ -27,7 +27,7 @@ internal sealed class RecorderStateFields : StackPanel
         AutomationProperties.SetLabeledBy(_expected, label);
         _wait = new CheckBox { Name = "RecorderStateWaitUntil", Content = "Wait until", IsChecked = waitForValue };
         Children.Add(_expected);
-        Children.Add(_wait);
+        if (!exists) Children.Add(_wait);
         _expected.SelectionChanged += (_, _) => Changed?.Invoke();
         _wait.PropertyChanged += (_, change) =>
         {

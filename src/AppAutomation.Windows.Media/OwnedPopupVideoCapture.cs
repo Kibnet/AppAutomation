@@ -1,5 +1,4 @@
 using System.Drawing;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Windows.Win32;
@@ -32,7 +31,7 @@ internal sealed unsafe class OwnedPopupVideoCapture(WindowCaptureScope scope, Na
         }
 
         if (!scope.CanCapture(owner, excluded) || !TryReadBounds(owner, out var mainBounds)
-            || mainBounds.Size != new Size(main.Width, main.Height) || !ReadWindowOrder())
+            || mainBounds.Size != new Size(main.Width, main.Height) || !DesktopWindowOrder.TryRead(_windows))
         {
             DisposeSources();
             changed = showedPopups;
@@ -114,27 +113,6 @@ internal sealed unsafe class OwnedPopupVideoCapture(WindowCaptureScope scope, Na
             source.Unavailable = true;
             return null;
         }
-    }
-
-    private bool ReadWindowOrder()
-    {
-        _windows.Clear();
-        var list = GCHandle.Alloc(_windows);
-        try
-        {
-            return PInvoke.EnumWindows(&AppendWindow, new LPARAM(GCHandle.ToIntPtr(list)));
-        }
-        finally
-        {
-            list.Free();
-        }
-    }
-
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-    private static BOOL AppendWindow(HWND window, LPARAM parameter)
-    {
-        ((List<nint>)GCHandle.FromIntPtr(parameter.Value).Target!).Add((nint)window.Value);
-        return true;
     }
 
     private static bool TryReadBounds(nint window, out Rectangle bounds)

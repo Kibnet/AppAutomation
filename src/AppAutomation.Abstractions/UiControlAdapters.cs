@@ -806,6 +806,9 @@ public static partial class UiControlResolverExtensions
             {
                 if (!adapter.CanResolve(typeof(TControl), definition))
                 {
+                    if (typeof(TControl) == typeof(UiStateProbe) && definition.ExistenceTargetType is { } targetType
+                        && adapter.CanResolve(targetType, definition))
+                        throw new NotSupportedException($"Adapter '{adapter.GetType().Name}' does not expose an existence probe for '{definition.PropertyName}'.");
                     continue;
                 }
 
@@ -1878,7 +1881,8 @@ public sealed class NotificationControlAdapter : IUiControlAdapter
         ArgumentNullException.ThrowIfNull(requestedType);
         ArgumentNullException.ThrowIfNull(definition);
 
-        return requestedType == typeof(INotificationControl)
+        return (requestedType == typeof(INotificationControl)
+                || requestedType == typeof(UiStateProbe) && definition.ExistenceTargetType == typeof(INotificationControl))
             && string.Equals(definition.PropertyName, _propertyName, StringComparison.Ordinal);
     }
 
@@ -1894,6 +1898,13 @@ public sealed class NotificationControlAdapter : IUiControlAdapter
         {
             rootDefinition = rootDefinition with { Scope = scope };
         }
+
+        if (requestedType == typeof(UiStateProbe))
+            return innerResolver.Resolve<UiStateProbe>(rootDefinition with
+            {
+                ExistenceTargetType = definition.ExistenceTargetType,
+                StateSource = definition.StateSource
+            });
 
         return new NotificationControl(definition.PropertyName, rootDefinition, _parts, innerResolver);
     }

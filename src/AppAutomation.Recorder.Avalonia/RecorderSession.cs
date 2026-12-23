@@ -687,7 +687,7 @@ internal sealed partial class RecorderSession :
             return false;
         }
 
-        var graphValidation = _journal.RevalidateStep(index, RevalidateStep(Steps[index]));
+        var graphValidation = _journal.RevalidateStep(index, RevalidateStep(Steps[index], isRetry: true));
         RefreshActiveCopiedValue();
         UpdateLatestPreviewFromSteps();
         var revalidatedStep = Steps[index];
@@ -834,7 +834,7 @@ internal sealed partial class RecorderSession :
             return false;
         }
 
-        if (RecorderStateAssertion.IsState(step))
+        if (RecorderStateAssertion.IsState(step) || step.ActionKind == RecordedActionKind.WaitUntilExists)
             draft = draft! with { StateAddress = DescribeStateAddress(step, context) };
 
         error = string.Empty;
@@ -4706,8 +4706,7 @@ internal sealed partial class RecorderSession :
         {
             var current = queue.Dequeue();
             // A tab owns its content, but its IsSelected value belongs to the header.
-            if (IsCheckTargetSelectionActive && current is TabItem { Content: Control content }
-                && IsAncestorOrSelf(content, source))
+            if (IsCheckTargetSelectionActive && current is TabItem tab && IsTabContent(tab, source))
             {
                 continue;
             }
@@ -5899,6 +5898,9 @@ internal sealed partial class RecorderSession :
         return control;
     }
 
+    private static bool IsTabContent(TabItem tab, Control source) =>
+        tab.Content is Control content && IsAncestorOrSelf(content, source);
+
     private Control ResolveCheckTargetOwner(Control selected, bool preserveReadOnlyText = true)
     {
         if (_stepFactory.IsCatalogGridCell(selected))
@@ -5907,6 +5909,15 @@ internal sealed partial class RecorderSession :
         }
 
         var owner = ResolveInteractionOwner(selected);
+        if (preserveReadOnlyText && selected is TextBlock or Label
+            && (owner is TabControl || owner is TabItem tab && IsTabContent(tab, selected)))
+        {
+            // A label inside tab content is its own Check target, even when the hit is its template text.
+            foreach (var text in EnumerateRelatedControls(selected).TakeWhile(control => control != owner))
+                if (text is Label or TextBlock && (TryGetLocator(text, UiLocatorKind.AutomationId, out _)
+                    || _options.AllowNameLocators && !string.IsNullOrWhiteSpace(text.Name)))
+                    return text;
+        }
         return preserveReadOnlyText && selected is (TextBlock or Label) && owner is TabControl
             ? selected
             : owner ?? selected;
@@ -6105,7 +6116,7 @@ internal sealed partial class RecorderSession :
     }
 
     private RecordedStep RevalidateStep(
-        RecordedStep step, Control? source = null, bool useCapturedSelectorValidation = false)
+        RecordedStep step, Control? source = null, bool useCapturedSelectorValidation = false, bool isRetry = false)
     {
         if (step.IsUnconfirmedGridSort) return step;
         step = RecorderJournal.RestoreValidationBeforeGraphError(step);
@@ -6122,42 +6133,31 @@ internal sealed partial class RecorderSession :
             };
         }
 
-        if (useCapturedSelectorValidation || !_options.Validation.ValidateSelectors)
+        if (!useCapturedSelectorValidation && _options.Validation.ValidateSelectors)
         {
-            var selectorValidationDisabledStep = _runtimeValidator.Validate(step with
+            var validation = _selectorResolver.ResolveExisting(step, source);
+            // A validated wait may outlive its target. A duplicate or invalid address must still fail Retry.
+            var keepAddress = isRetry && validation.IsMissing
+                && step is { ActionKind: RecordedActionKind.WaitUntilExists, CanPersist: true };
+            if (!keepAddress)
             {
-                LastValidationAt = DateTimeOffset.UtcNow,
-                ReviewState = ResolveReviewState(step),
-                FailureCode = ResolveFailureCode(step)
-            });
-
-            return selectorValidationDisabledStep with
-            {
-                ReviewState = ResolveReviewState(selectorValidationDisabledStep),
-                FailureCode = ResolveFailureCode(selectorValidationDisabledStep)
-            };
+                step = step with
+                {
+                    ValidationStatus = validation.ValidationStatus,
+                    ValidationMessage = validation.ValidationMessage,
+                    CanPersist = validation.CanPersist
+                };
+                if (validation.MatchedControl is not null)
+                    step = _stepValidator.Validate(step, validation.MatchedControl);
+            }
         }
 
-        var validation = _selectorResolver.ResolveExisting(step, source);
-        var revalidated = step with
+        step = _runtimeValidator.Validate(step);
+        return step with
         {
-            ValidationStatus = validation.ValidationStatus,
-            ValidationMessage = validation.ValidationMessage,
-            CanPersist = validation.CanPersist,
-            LastValidationAt = DateTimeOffset.UtcNow
-        };
-
-        if (validation.MatchedControl is not null)
-        {
-            revalidated = _stepValidator.Validate(revalidated, validation.MatchedControl);
-        }
-
-        revalidated = _runtimeValidator.Validate(revalidated);
-
-        return revalidated with
-        {
-            ReviewState = ResolveReviewState(revalidated),
-            FailureCode = ResolveFailureCode(revalidated)
+            LastValidationAt = DateTimeOffset.UtcNow,
+            ReviewState = ResolveReviewState(step),
+            FailureCode = ResolveFailureCode(step)
         };
     }
 
@@ -6236,6 +6236,9 @@ internal sealed partial class RecorderSession :
         {
             return $"Double-click '{step.StringValue}' in {step.Control.ProposedPropertyName}";
         }
+
+        if (step.ActionKind == RecordedActionKind.WaitUntilExists)
+            return $"Wait until {step.Control.ProposedPropertyName} · Exists = {step.BoolValue ?? true}";
 
         if (step.ActionKind == RecordedActionKind.SortGridByColumn && step.SortDirection is { } sortDirection)
         {

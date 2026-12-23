@@ -113,7 +113,8 @@
                 </Grid>
 
                 <StackPanel Grid.Row="5" Spacing="6">
-                    <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                    <StackPanel x:Name="DelayedStatusScope" automation:AutomationProperties.AutomationId="DelayedStatusScope"
+                                Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
                         <Button x:Name="ShowDelayedStatusButton"
                                 automation:AutomationProperties.AutomationId="ShowDelayedStatusButton"
                                 Content="Show delayed status"

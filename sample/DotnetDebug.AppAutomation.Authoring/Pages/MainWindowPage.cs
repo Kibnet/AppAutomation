@@ -167,10 +167,12 @@ public sealed partial class MainWindowPage : UiPage
         new("ArmShellNavigation", UiControlType.AutomationElement, "ArmShellNavigation", UiLocatorKind.AutomationId, FallbackToName: false);
 
     public MainWindowPage(IUiControlResolver resolver) : base(
-        resolver.WithDateTimePickerProxy(
-            "CompositeReadOnlyDate",
-            DatePickerParts.ByAutomationIds("CompositeReadOnlyDate", "CompositeReadOnlyInput")))
+        resolver.WithStateSource("DelayedStatusScope", "ShowDelayedStatusButton", nameof(DelayedStatusLabel))
+            .WithDateTimePickerProxy(
+                "CompositeReadOnlyDate",
+                DatePickerParts.ByAutomationIds("CompositeReadOnlyDate", "CompositeReadOnlyInput")))
     {
+        _innerResolver = resolver;
     }
 
     public ISearchPickerControl HistoryOperationPicker => Resolve<ISearchPickerControl>(HistoryOperationPickerDefinition);

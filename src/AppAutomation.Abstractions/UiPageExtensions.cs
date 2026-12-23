@@ -1441,7 +1441,8 @@ public static partial class UiPageExtensions
         var timeout = TimeSpan.FromMilliseconds(timeoutMs);
         var accessor = selector.Compile();
         var lastObservedValue = "<not checked>";
-        var timeoutMessage = "Control did not appear.";
+        var timeoutMessage = $"Control did not appear. WaitUntilExists: {TryGetPropertyName(selector)}.";
+        UiControlDefinition? address = null;
         var waitOptions = new UiWaitOptions
         {
             Timeout = timeout,
@@ -1455,7 +1456,7 @@ public static partial class UiPageExtensions
                 {
                     try
                     {
-                        var control = accessor(page);
+                        var control = page.ObserveProperty(() => accessor(page), out address);
                         lastObservedValue = control is null
                             ? "<not found: selector returned null>"
                             : DescribeResolvedControl<TControl>(control);
@@ -1485,7 +1486,7 @@ public static partial class UiPageExtensions
                 expectedValue: "Exists=true",
                 lastObservedValueFactory: () => lastObservedValue,
                 nameof(WaitUntilExists),
-                ex);
+                ex, address);
         }
         catch (Exception ex) when (ex is not UiOperationException and not OperationCanceledException)
         {
@@ -1493,17 +1494,19 @@ public static partial class UiPageExtensions
             {
                 lastObservedValue = $"<UIA lookup failed: HRESULT=0x{comException.HResult:X8}>";
             }
+            else
+                lastObservedValue = $"<lookup failed: {ex.Message}>";
 
             throw CreateUiOperationException(
                 page,
                 selector,
                 timeout,
                 startedAtUtc,
-                "Control existence check failed.",
+                $"Control existence check failed. WaitUntilExists: {TryGetPropertyName(selector)}.",
                 expectedValue: "Exists=true",
                 lastObservedValueFactory: () => lastObservedValue,
                 nameof(WaitUntilExists),
-                ex);
+                ex, address);
         }
 
         return page;
@@ -3357,12 +3360,14 @@ public static partial class UiPageExtensions
         string? expectedValue,
         Func<string?>? lastObservedValueFactory,
         string operationName,
-        Exception exception)
+        Exception exception,
+        UiControlDefinition? observedDefinition = null)
         where TSelf : UiPage
     {
         var finishedAtUtc = DateTimeOffset.UtcNow;
         var propertyName = TryGetPropertyName(selector);
-        var definition = TryGetControlDefinition(page.GetType(), propertyName);
+        var definition = operationName == nameof(WaitUntilExists)
+            ? observedDefinition : TryGetControlDefinition(page.GetType(), propertyName);
         var lastObservedValue = TryReadLastObservedValue(lastObservedValueFactory);
         var failureContext = new UiFailureContext(
             OperationName: string.IsNullOrWhiteSpace(operationName) ? "UiOperation" : operationName,
@@ -3377,7 +3382,7 @@ public static partial class UiPageExtensions
             LocatorValue: definition?.LocatorValue,
             LocatorKind: definition?.LocatorKind,
             ExpectedValue: expectedValue,
-            LastObservedValue: lastObservedValue);
+            LastObservedValue: lastObservedValue) { ControlScope = definition?.Scope };
         failureContext = AttachArtifacts(page, failureContext);
         var elapsed = finishedAtUtc - startedAtUtc;
         return new UiOperationException(

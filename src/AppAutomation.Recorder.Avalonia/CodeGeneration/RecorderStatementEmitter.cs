@@ -254,7 +254,7 @@ internal static class RecorderStatementEmitter
             RecordedActionKind.WaitUntilIsToggled => $"Page.WaitUntilIsToggled(static page => page.{propertyName}, {FormatBoolean(step.BoolValue)});",
             RecordedActionKind.WaitUntilIsSelected => $"Page.WaitUntilIsSelected(static page => page.{propertyName}, {FormatBoolean(step.BoolValue)});",
             RecordedActionKind.WaitUntilIsEnabled => $"Page.WaitUntilIsEnabled(static page => page.{propertyName}, {FormatBoolean(step.BoolValue)});",
-            RecordedActionKind.WaitUntilExists => $"Page.WaitUntilExists(static page => page.{propertyName});",
+            RecordedActionKind.WaitUntilExists => $"Page.WaitUntilExists(static page => page.{propertyName}{(step.BoolValue == false ? ", false" : "")});",
             RecordedActionKind.WaitUntilGridRowsAtLeast => $"Page.WaitUntilGridRowsAtLeast(static page => page.{propertyName}, {FormatInt(step.IntValue)});",
             RecordedActionKind.WaitUntilGridContainsRow => $"Page.WaitUntilGridContainsRow(static page => page.{propertyName}, {rowSelector});",
             RecordedActionKind.WaitUntilGridCellEquals => HasNamedGridRow(step)

@@ -67,7 +67,8 @@ public static partial class UiPageExtensions
         var last = new UiStateObservation(null, "No observation.");
         try
         {
-            var definition = StateDefinition(page.GetType(), selector);
+            var definition = StateDefinition(page.GetType(), selector)
+                ?? throw new NotSupportedException($"Register the UI locator for '{property}' with UiControlAttribute.");
             UiStateObservation Read()
             {
                 _ = budget.Remaining;
@@ -101,7 +102,7 @@ public static partial class UiPageExtensions
         }
     }
 
-    private static UiControlDefinition StateDefinition(Type pageType, LambdaExpression selector)
+    private static UiControlDefinition? StateDefinition(Type pageType, LambdaExpression selector, bool existence = false)
     {
         // Calling the getter would require the visible peer that a negative check is looking for.
         var body = selector.Body is UnaryExpression { NodeType: ExpressionType.Convert } cast
@@ -115,19 +116,23 @@ public static partial class UiPageExtensions
         for (var type = pageType; type is not null && type != typeof(UiPage); type = type.BaseType)
         {
             // Overrides share a getter slot; a new property with the same name has its own locator.
-            if (type != property.DeclaringType
-                && type.GetProperty(property.Name, declared)?.GetMethod?.GetBaseDefinition() != getter)
+            var actual = type.GetProperty(property.Name, declared);
+            if (actual?.GetMethod?.GetBaseDefinition() != getter)
                 continue;
 
+            UiControlDefinition Bind(UiControlDefinition value) =>
+                existence ? value with { ExistenceTargetType = actual.PropertyType } : value;
             if (TryGetControlDefinition(type, property.Name) is { } definition)
-                return definition;
+                return Bind(definition);
             var attributes = type.GetCustomAttributes<UiControlAttribute>(inherit: false)
                 .Where(a => a.PropertyName == property.Name).ToArray();
             if (attributes.Length > 1)
                 throw new InvalidOperationException($"Ambiguous UI definition for '{property.Name}'.");
             if (attributes is [var a])
-                return new(a.PropertyName, a.ControlType, a.LocatorValue, a.LocatorKind, a.FallbackToName);
+                return Bind(new(a.PropertyName, a.ControlType, a.LocatorValue, a.LocatorKind, a.FallbackToName));
+            // A manual override can resolve a different control than the generated base property.
+            if (existence) return null;
         }
-        throw new NotSupportedException($"Register the UI locator for '{property.Name}' with UiControlAttribute.");
+        return null;
     }
 }

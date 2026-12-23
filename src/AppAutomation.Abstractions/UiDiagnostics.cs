@@ -55,7 +55,11 @@ public sealed record UiFailureContext(
     string? LocatorValue = null,
     UiLocatorKind? LocatorKind = null,
     string? ExpectedValue = null,
-    string? LastObservedValue = null);
+    string? LastObservedValue = null)
+{
+    /// <summary>The resolved ancestor of the target, if the operation is scoped.</summary>
+    public UiControlScope? ControlScope { get; init; }
+}
 
 /// <summary>
 /// Exception thrown when a UI automation operation fails.

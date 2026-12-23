@@ -45,42 +45,72 @@ internal sealed record UiStateSource(string ScopeId, string StatusId, HashSet<st
 }
 
 internal delegate UiStateObservation UiStateProbe(UiStateRequest request);
+internal delegate T? UiStateLookup<T>(T parent, string locator, UiLocatorKind kind, bool includeName = false) where T : class;
 internal readonly record struct UiStateObservation(bool? Value, string? Reason = null);
+
+// Null means the provider cannot inspect the schema (e.g. UIA). Missing means it did inspect it.
+internal enum NativeColumnVisibility { Missing, Hidden, Visible }
 
 internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOperationTimeoutBudget budget, bool? expected)
 {
     private string? _owner;
+    private string? _lastPayload;
     private long _revision;
     private bool _polling;
     private string? _unmatchedStamp;
+    internal UiControlDefinition? ObservedDefinition { get; private set; }
+    private object? _windowIdentity;
+    private object? _scopeIdentity;
+    internal bool IsExistence { get; init; }
 
     // Providers differ in how they read the tree, not in how missing facts or stale owners are interpreted.
     public UiStateObservation Observe<T>(UiControlDefinition definition, T window,
-        Func<T, string, UiLocatorKind, T?> find, Func<T, string?> status,
-        Func<T, bool?> visible, Func<T, GridColumnDefinition, bool?>? columnVisible = null,
-        Func<T, string, UiLocatorKind, T?>? first = null)
+        UiStateLookup<T> find, Func<T, string?> status,
+        Func<T, bool?> visible, Func<T, GridColumnDefinition, NativeColumnVisibility?>? columnVisible = null,
+        UiStateLookup<T>? first = null,
+        Func<T, object>? identity = null)
         where T : class
     {
+        if (IsExistence)
+        {
+            if (definition.ExistenceTargetType is null)
+                throw new NotSupportedException("The resolver lost the existence binding.");
+            ArgumentException.ThrowIfNullOrWhiteSpace(definition.LocatorValue);
+            if (!Enum.IsDefined(definition.LocatorKind) || definition.Scope is { } scope
+                && (string.IsNullOrWhiteSpace(scope.LocatorValue) || !Enum.IsDefined(scope.LocatorKind)))
+                throw new InvalidOperationException("Invalid control locator or scope.");
+            if (ObservedDefinition is not null && ObservedDefinition != definition)
+                throw new InvalidOperationException("The resolved locator or scope changed during the wait.");
+            ObservedDefinition = definition;
+            var current = identity?.Invoke(window) ?? window;
+            if (!Equals(_windowIdentity ??= current, current))
+                throw new InvalidOperationException("The window changed during the wait.");
+        }
         // A cheap first match can only defer the wait. Never accept it as proof of uniqueness.
-        if (_polling && first is not null)
+        else if (_polling && first is not null)
         {
             var candidate = ObserveCore(definition, window, first, status, visible, columnVisible);
             if (candidate.Value != expected)
                 return candidate;
             _ = budget.Remaining;
         }
-        _polling = expected.HasValue;
-        return ObserveCore(definition, window, find, status, visible, columnVisible);
+        _polling = !IsExistence && expected.HasValue;
+        return ObserveCore(definition, window, find, status, visible, columnVisible, identity);
     }
 
     private UiStateObservation ObserveCore<T>(UiControlDefinition definition, T window,
-        Func<T, string, UiLocatorKind, T?> find, Func<T, string?> status,
-        Func<T, bool?> visible, Func<T, GridColumnDefinition, bool?>? columnVisible)
+        UiStateLookup<T> find, Func<T, string?> status,
+        Func<T, bool?> visible, Func<T, GridColumnDefinition, NativeColumnVisibility?>? columnVisible, Func<T, object>? identity = null)
         where T : class
     {
-        T? FindTarget(T root, string locator, UiLocatorKind kind, bool fallbackToName) =>
-            find(root, locator, kind) ?? (fallbackToName && kind != UiLocatorKind.Name
+        T? FindTarget(T root, string locator, UiLocatorKind kind, bool fallbackToName)
+        {
+            // Scoped resolution matches ID or Name in one pass. An ID hit must not hide a second scope.
+            if (IsExistence && definition.Scope is not null)
+                return find(root, locator, kind, fallbackToName);
+            return find(root, locator, kind) ?? (fallbackToName && kind != UiLocatorKind.Name
                 ? find(root, locator, UiLocatorKind.Name) : null);
+        }
 
         var gridColumn = ValidateAddress(definition);
         var parent = window;
@@ -91,12 +121,36 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
             parent = FindTarget(window, scope.LocatorValue, scope.LocatorKind, scope.FallbackToName);
             if (parent is null)
                 return new(null, $"Scope '{scope.LocatorValue}' is missing.");
+            if (IsExistence)
+            {
+                var current = identity?.Invoke(parent) ?? parent;
+                if (!Equals(_scopeIdentity ??= current, current))
+                    throw new InvalidOperationException($"Scope '{scope.LocatorValue}' changed during the wait.");
+            }
+        }
+
+        UiStateObservation ConfirmAbsence()
+        {
+            if (definition.Scope is { } original)
+            {
+                var verified = FindTarget(window, original.LocatorValue, original.LocatorKind, original.FallbackToName);
+                if (verified is null || !Equals(_scopeIdentity, identity?.Invoke(verified) ?? verified))
+                    return new(null, $"Scope '{original.LocatorValue}' changed during observation.");
+            }
+            return new(false);
         }
 
         _ = budget.Remaining;
         if (definition.StateSource is not { } source)
         {
             var target = FindTarget(parent, definition.LocatorValue, definition.LocatorKind, definition.FallbackToName);
+            if (IsExistence)
+            {
+                if (target is null)
+                    return ConfirmAbsence();
+                _ = visible(target); // Validate the native type, not visibility or availability.
+                return new(true);
+            }
             if (target is null)
                 return new(null, "No matching element. A missing locator is not a hidden control.");
             _ = budget.Remaining;
@@ -107,7 +161,8 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
                     : new(visibility);
             if (visibility != true)
                 return new(null, "The grid is not visible.");
-            if (row is null && gridColumn is not null && columnVisible?.Invoke(target, gridColumn) is bool value)
+            if (row is null && gridColumn is not null
+                && ColumnValue(columnVisible?.Invoke(target, gridColumn), gridColumn) is bool value)
                 return new(value);
             throw new NotSupportedException("No authoritative state is available. Register a state source with WithStateSource.");
         }
@@ -132,13 +187,18 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
             throw new InvalidOperationException($"Unexpected state owner for scope '{source.ScopeId}'.");
         if (snapshot.Stamp != stamp || snapshot.Revision < _revision)
             return new(null, $"Scope '{source.ScopeId}' has a stale state.");
+        if (IsExistence && _owner is not null && snapshot.Revision == _revision && _lastPayload != payload)
+            throw new InvalidOperationException("The state source changed without advancing its revision.");
+        if (IsExistence) _lastPayload = payload;
         _owner = snapshot.InstanceId;
         _revision = snapshot.Revision;
         if (!snapshot.Ready)
             return new(null, $"Scope '{source.ScopeId}' has a pending state.");
 
         var id = definition.LocatorValue;
-        var control = find(host, id, UiLocatorKind.AutomationId);
+        var control = IsExistence
+            ? FindTarget(parent, id, UiLocatorKind.AutomationId, definition.FallbackToName)
+            : find(host, id, UiLocatorKind.AutomationId);
         _ = budget.Remaining;
         bool? nativeVisible = control is null ? null : visible(control);
         var nativeColumn = row is null && control is not null && gridColumn is not null && nativeVisible != false
@@ -151,7 +211,22 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
             && (control is null || published.ControlType.HasValue) && published.ControlType != definition.ControlType)
             throw new InvalidOperationException($"Expected {definition.ControlType} at '{id}', found "
                 + (published.ControlType?.ToString() ?? "no published control type") + ".");
+        if (published is { IsAbsent: true })
+        {
+            if (control is not null)
+                throw new InvalidOperationException("The published absence conflicts with a native control.");
+            if (!IsExistence)
+                return new(null, "An absent control has no visibility or cell state.");
+            var verified = find(parent, source.ScopeId, UiLocatorKind.AutomationId);
+            if (verified is null || !Equals(identity?.Invoke(verified) ?? verified, identity?.Invoke(host) ?? host)
+                || status(verified) != stamp)
+                return new(null, "The state host changed during observation.");
+            return ConfirmAbsence();
+        }
         CheckConsistency(published, nativeVisible);
+        if (IsExistence)
+            return control is not null || published is not null
+                ? new(true) : new(null, "No published fact confirms whether the control still exists.");
         if (column is null)
             return published is null ? new(null, "No visibility fact for this control.") : Observed(published);
         if (control is null || (published?.Value ?? nativeVisible) != true)
@@ -162,7 +237,7 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
             return new(null, "Column or row not present in the current state.");
         if (fact.Matches > 1)
             throw new InvalidOperationException("The selected cell's row is ambiguous in the current view.");
-        if (row is null) CheckConsistency(fact, nativeColumn);
+        if (row is null) CheckConsistency(fact, ColumnValue(nativeColumn, gridColumn!, fact));
         return Observed(fact);
 
         UiStateObservation Observed(UiStateFact current)
@@ -185,6 +260,17 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
             throw new InvalidOperationException("The row selector must match all registered identity columns.");
         return target;
     }
+
+    private static bool? ColumnValue(NativeColumnVisibility? native, GridColumnDefinition column,
+        UiStateFact? published = null) => native switch
+    {
+        NativeColumnVisibility.Visible => true,
+        NativeColumnVisibility.Hidden => false,
+        // Removing a column can implement hiding. Only the matching ready fact can establish that.
+        NativeColumnVisibility.Missing when published is not { Value: false } =>
+            throw new InvalidOperationException($"Source column for '{column.LogicalName}' is missing from the grid schema."),
+        _ => null
+    };
 
     private static void CheckConsistency(UiStateFact? fact, bool? native)
     {

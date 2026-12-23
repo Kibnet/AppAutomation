@@ -842,6 +842,113 @@ public sealed class FlaUiControlResolverTests
     }
 
     [Test]
+    [Arguments(1)]
+    [Arguments(31)]
+    public async Task MultiSelectViewportReopensAtNonzeroOffsetAndReplacesThePreviousSelection(int reopenedOffset)
+    {
+        var bounds = new System.Drawing.Rectangle(0, 0, 218, 171);
+        var captions = Enumerable.Range(0, 16).Select(i => $"Option {i}").ToArray();
+        var selected = new HashSet<string>();
+        var position = 0d;
+        var scroll = new FlaUiMultiSelectScroll(() => position, 0, 309, 0.001, 1, 0, value => position = value);
+        FlaUiMultiSelectViewportItems.Viewport Observe(double offset) =>
+            new(offset, bounds, captions.Select((text, index) => new FlaUiMultiSelectViewportItems.Observation(
+                    text, selected.Contains(text), new(10, 1 + 30 * index - (int)Math.Round(offset), 198, 28)))
+                .Where(row => row.Bounds.IntersectsWith(bounds)).ToArray());
+
+        foreach (var (offset, target) in new[] { (0d, 13), (120d, 1), ((double)reopenedOffset, 0) })
+        {
+            position = offset;
+            // Eremex can restore rows 6..11 even though RangeValue is near the start.
+            var initial = offset == reopenedOffset ? Observe(151) with { Position = offset } : Observe(offset);
+            var (items, _) = FlaUiMultiSelectViewportItems.ReadAll(initial, scroll, Observe);
+            await Assert.That(items.Items.Select(item => item.State.Text).SequenceEqual(captions)).IsTrue();
+            var requested = new HashSet<string>([captions[target]], StringComparer.OrdinalIgnoreCase);
+            foreach (var (item, check) in items.PlanChanges(requested))
+            {
+                if (check)
+                    selected.Add(item.State.Text);
+                else
+                    selected.Remove(item.State.Text);
+            }
+            await Assert.That(selected).IsEquivalentTo(requested);
+        }
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task MultiSelectViewportRecoversWithAShorterStepWhenReopenProbeFails(int rejectedMove)
+    {
+        var position = 2d;
+        var moves = 0;
+        var scroll = new FlaUiMultiSelectScroll(() => position, 0, 4, 0.001, 2, 0, target =>
+        {
+            // After the first step to 0, reject either leg of the 0 → 2 → 0 probe once.
+            if (++moves == rejectedMove)
+                throw new InvalidOperationException("RangeValue temporarily unavailable.");
+            position = target;
+        });
+        static FlaUiMultiSelectViewportItems.Viewport Observe(double offset) =>
+            new(offset, new(0, 0, 100, 90), Enumerable.Range((int)offset, 3).Select(index =>
+                new FlaUiMultiSelectViewportItems.Observation($"Option {index}", false,
+                    new(0, (index - (int)offset) * 30, 100, 30), index + 1)).ToArray());
+
+        var initial = Observe(4) with { Position = position };
+        var (items, _) = FlaUiMultiSelectViewportItems.ReadAll(initial, scroll, Observe);
+        await Assert.That(items.Items.Select(item => item.State.Text)
+            .SequenceEqual(Enumerable.Range(0, 7).Select(index => $"Option {index}"))).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task MultiSelectViewportRejectsMissingRowsOrUnmovingGeometryOnReopen(bool missingRow)
+    {
+        var bounds = new System.Drawing.Rectangle(0, 0, 100, 91);
+        var position = 1d;
+        var scroll = new FlaUiMultiSelectScroll(() => position, 0, 1, 0.001, 1, 0, value => position = value);
+        var initial = new FlaUiMultiSelectViewportItems.Viewport(position, bounds,
+        [
+            new("First", false, new(0, 0, 100, 28)),
+            new("Target", true, new(0, 30, 100, 28)),
+            new("Target", false, new(0, 60, 100, 28))
+        ]);
+        FlaUiMultiSelectViewportItems.Viewport Observe(double offset)
+        {
+            if (!missingRow)
+                return initial with { Position = offset };
+            // Losing the checked row must not make the second Target appear unique.
+            var y = 1 - (int)Math.Round(offset);
+            return new(offset, bounds, [new("First", false, new(0, y, 100, 28)),
+                new("Target", false, new(0, 60 + y, 100, 28))]);
+        }
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            FlaUiMultiSelectViewportItems.ReadAll(initial, scroll, Observe));
+        await Assert.That(error.Message).Contains(missingRow
+            ? "could not uniquely verify the rows" : "continuous row coverage could not be verified");
+    }
+
+    [Test]
+    public async Task MultiSelectViewportRejectsTwoPossibleLocationsOfTheReopenedRows()
+    {
+        var bounds = new System.Drawing.Rectangle(0, 0, 100, 171);
+        var position = 1d;
+        var scroll = new FlaUiMultiSelectScroll(() => position, 0, 1, 0.001, 1, 0, value => position = value);
+        var initial = new FlaUiMultiSelectViewportItems.Viewport(position, bounds,
+            [new("A", false, new(0, 0, 100, 28)), new("B", false, new(0, 30, 100, 28))]);
+        string[] labels = ["First", "A", "B", "A", "B", "Last"];
+        FlaUiMultiSelectViewportItems.Viewport Observe(double offset) =>
+            new(offset, bounds, labels.Select((label, index) => new FlaUiMultiSelectViewportItems.Observation(
+                label, false, new(0, 1 + index * 30 - (int)Math.Round(offset), 100, 28))).ToArray());
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            FlaUiMultiSelectViewportItems.ReadAll(initial, scroll, Observe));
+        await Assert.That(error.Message).Contains("could not uniquely verify the rows");
+    }
+
+    [Test]
     public async Task MultiSelectViewportRejectsStaleRowsAndGapsAndComparesSelectionBySlot()
     {
         var bounds = new System.Drawing.Rectangle(20, 20, 180, 96);
@@ -987,6 +1094,57 @@ public sealed class FlaUiControlResolverTests
         "Nu", "Xi", "Omicron", "Pi", "Rho", "Sigma",
         "Tau", "Upsilon", "Phi", "Chi", "Psi", "Omega"
     ];
+
+    [Test]
+    [NotInParallel("DesktopUi")]
+    public async Task EremexMultiSelectPopupReplacesFilterSelectionAfterReopeningWithScrollOffset()
+    {
+        DesktopUiAvailabilityGuard.SkipIfUnavailable();
+        var defaults = DotnetDebugAppLaunchHost.CreateDesktopLaunchOptions(buildBeforeLaunch: false);
+        using var session = DesktopAppSession.Launch(new DesktopAppLaunchOptions
+        {
+            ExecutablePath = defaults.ExecutablePath,
+            WorkingDirectory = defaults.WorkingDirectory,
+            Arguments = defaults.Arguments,
+            DisposeCallback = defaults.DisposeCallback,
+            MainWindowTimeout = defaults.MainWindowTimeout,
+            PollInterval = defaults.PollInterval,
+            WindowPlacement = defaults.WindowPlacement,
+            EnvironmentVariables = new Dictionary<string, string?>(defaults.EnvironmentVariables, StringComparer.Ordinal)
+            { ["APPAUTOMATION_LONG_FILTER_FIXTURE"] = "1" }
+        });
+        var page = MainWindowFlaUiPageFactory.Create(session);
+        page.SelectTabItem(static p => p.ArmDesktopTabItem);
+        await Apply("Option 10");
+        await Apply("Pending");
+
+        page.ArmStatusFilter.Open();
+        var scrollbar = session.ConditionFactory.ByControlType(ControlType.ScrollBar);
+        WaitForDesktopElement(session, session.MainWindow.Automation.GetDesktop(),
+            "ArmStatusFilter_Results", "results with a restored nonzero scroll offset", popup =>
+            {
+                var ranges = from bar in popup.FindAllDescendants(scrollbar)
+                             let bounds = bar.BoundingRectangle
+                             where bounds.Height > bounds.Width
+                             let range = bar.Patterns.RangeValue.PatternOrDefault
+                             where range is not null
+                             let min = range.Minimum.Value
+                             let max = range.Maximum.Value
+                             where max > min
+                             select (min, max, value: range.Value.Value);
+                var offset = ranges.SingleOrDefault();
+                return offset.value > offset.min && offset.value <= offset.max;
+            });
+        await Apply("Open");
+
+        async Task Apply(string value)
+        {
+            page.ApplyFilterSelection(static p => p.ArmStatusFilter, [value])
+                .WaitUntilTextEquals(static p => p.ArmStatusFilterStatusLabel, $"Filter: {value}");
+            await Assert.That(page.ArmStatusFilter.IsOpen).IsFalse();
+            await Assert.That(page.ArmStatusFilter.SelectedItems).IsEquivalentTo([value]);
+        }
+    }
 
     [Test]
     [NotInParallel("DesktopUi")]
@@ -1980,12 +2138,18 @@ public sealed class FlaUiControlResolverTests
         DesktopAppSession session,
         AutomationElement desktop,
         string automationId,
-        string description)
+        string description,
+        Func<AutomationElement, bool>? ready = null)
     {
         var failureMessage = $"The instrumented multi-select popup part '{description}' was not exposed.";
+        var process = session.ConditionFactory.ByProcessId(session.MainWindow.Properties.ProcessId.Value);
+        var part = process.And(session.ConditionFactory.ByAutomationId(automationId));
         return UiWait.Until(
-                () => desktop.FindFirstDescendant(session.ConditionFactory.ByAutomationId(automationId)),
-                static element => element is not null && TryRead(() => element.IsAvailable),
+                () => desktop.FindAllChildren(process)
+                    .SelectMany(window => TryRead(() => window.FindAll(TreeScope.Subtree, part)) ?? [])
+                    .FirstOrDefault(element => TryRead(() => element.IsAvailable
+                        && (ready is null || ready(element)))),
+                static element => element is not null,
                 DesktopControlWaitOptions,
                 failureMessage)
             ?? throw new InvalidOperationException(failureMessage);

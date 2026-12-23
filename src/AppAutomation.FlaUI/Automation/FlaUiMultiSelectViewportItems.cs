@@ -97,13 +97,14 @@ internal sealed class FlaUiMultiSelectViewportItems
     internal static (FlaUiMultiSelectViewportItems Items, Viewport Current) ReadAll(
         Viewport current, FlaUiMultiSelectScroll? scroll, Func<double, Viewport> observe, bool requireRows = false)
     {
+        Viewport? reopened = null;
         if (scroll is not null)
         {
             current = ReadCompleteViewport(current, scroll, observe, requireRows);
             // A popup can remember a nonzero offset. Verify the way back as well.
             if (!scroll.At(current.Position, scroll.Minimum))
             {
-                current = Traverse(scroll, current, forward: false, observe);
+                current = Traverse(scroll, current, forward: false, observe, out reopened);
                 current = ReadCompleteViewport(current, scroll, observe, requireRows);
             }
         }
@@ -111,7 +112,9 @@ internal sealed class FlaUiMultiSelectViewportItems
         var items = new FlaUiMultiSelectViewportItems();
         current = items.Append(current, overlap: 0);
         if (scroll is not null)
-            current = Traverse(scroll, current, forward: true, observe, items);
+            current = Traverse(scroll, current, forward: true, observe, out _, items);
+        if (reopened is not null && !items.ConfirmsReopenedRows(reopened.Rows))
+            throw new InvalidOperationException("Popup item traversal could not uniquely verify the rows observed on reopening.");
         return (items, current);
     }
 
@@ -148,11 +151,12 @@ internal sealed class FlaUiMultiSelectViewportItems
 
     private static Viewport Traverse(
         FlaUiMultiSelectScroll scroll, Viewport current, bool forward, Func<double, Viewport> observe,
-        FlaUiMultiSelectViewportItems? items = null)
+        out Viewport? reopened, FlaUiMultiSelectViewportItems? items = null)
     {
+        reopened = null;
         var boundary = forward ? scroll.Maximum : scroll.Minimum;
         var increment = scroll.InitialTraversalIncrement;
-        var canIncrease = scroll.CanIncreaseTraversalIncrement;
+        var canIncrease = scroll.UsesRangeValue;
         for (var step = 0; !scroll.At(current.Position, boundary); step++)
         {
             if (step == FlaUiMultiSelectScroll.MaxScrollSteps)
@@ -175,6 +179,13 @@ internal sealed class FlaUiMultiSelectViewportItems
             try
             {
                 observed = TryReadMovedViewport(scroll, current, position, forward, scroll.At(position, boundary), observe);
+                if (observed is null && !forward && step == 0 && scroll.UsesRangeValue
+                    && current.Rows.Length > 0)
+                {
+                    observed = TryReanchorOnReopen(scroll, current.Position, position, observe);
+                    if (observed is not null)
+                        reopened = current;
+                }
                 for (var retry = 0; observed is null && retry < MaxStepReductions; retry++)
                 {
                     if (!scroll.TryShorterStep(current.Position, position, forward, out position))
@@ -202,6 +213,57 @@ internal sealed class FlaUiMultiSelectViewportItems
         }
 
         return current;
+    }
+
+    // On reopen, a virtualized popup can restore a different first row than its
+    // RangeValue implies. Prove a round trip over the first step before collecting
+    // anything. The original rows must then be accounted for by the full scan.
+    private static (Viewport Viewport, int Overlap)? TryReanchorOnReopen(
+        FlaUiMultiSelectScroll scroll, double original, double position, Func<double, Viewport> observe)
+    {
+        if (!scroll.IsAt(position))
+            return null;
+        var first = observe(position);
+        if (first.Rows.Length == 0 || first.HasKnownGap || !scroll.IsAt(position))
+            return null;
+
+        var distance = original - position;
+        if (!scroll.TryStep(position, forward: true, out var offset, distance, isProbe: true) || !scroll.At(offset, original)
+            || TryReadMovedViewport(scroll, first, offset, forward: true, boundary: false, observe) is not { } moved)
+            return null;
+
+        if (!scroll.TryStep(offset, forward: false, out var back, distance, isProbe: true) || !scroll.At(back, position))
+            return null;
+        var returned = TryReadMovedViewport(scroll, moved.Viewport, back, forward: false,
+            boundary: scroll.At(back, scroll.Minimum), observe);
+        return returned?.Viewport.Matches(first, compareSelection: true) == true ? returned : null;
+    }
+
+    private bool ConfirmsReopenedRows(Observation[] rows)
+    {
+        bool MatchesAt(int start)
+        {
+            for (var index = 0; index < rows.Length; index++)
+            {
+                var item = _items[start + index];
+                var original = rows[index];
+                if (!HasSameCaption(item.State, original) || !PositionsAgree(item.State, original)
+                    || item.IsChecked != original.IsChecked)
+                    return false;
+            }
+            return true;
+        }
+
+        var found = false;
+        for (var start = 0; start <= _items.Count - rows.Length; start++)
+        {
+            if (!MatchesAt(start))
+                continue;
+            if (found)
+                return false;
+            found = true;
+        }
+        return found;
     }
 
     private static (Viewport Viewport, int Overlap)? TryReadMovedViewport(

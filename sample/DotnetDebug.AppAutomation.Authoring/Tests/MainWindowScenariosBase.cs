@@ -309,6 +309,45 @@ public abstract partial class MainWindowScenariosBase<TSession> : UiTestBase<TSe
 
     [Test]
     [NotInParallel(DesktopUiConstraint)]
+    public async Task WaitUntilExists_AlreadyAbsentAndRemovedAfterFirstObservation()
+    {
+        Page.WaitUntilExists(static page => page.DelayedStatusLabel, false);
+        RunDelayedStatusScenario_WithWaitUntilExists();
+        var removed = false;
+        var observed = Page.OnStatusLookup(read =>
+        {
+            // A transient failure must not count as absence. The next probe sees the
+            // original control, and only the following lookup triggers its removal.
+            if (read == 1)
+                throw new UiControlResolutionException(UiControlResolutionFailure.Detached, "transient lookup");
+            if (read != 3) return;
+            Page.ClickButton(static page => page.ShowDelayedStatusButton);
+            removed = true;
+        });
+        observed.WaitUntilExists(static page => page.DelayedStatusLabel, false, timeoutMs: DelayedStatusTimeoutMs);
+        await Assert.That(removed).IsTrue();
+        Page.WaitUntilExists(static page => page.DelayedStatusLabel, false);
+    }
+
+    [Test]
+    [NotInParallel(DesktopUiConstraint)]
+    public async Task WaitUntilExists_ExistingTargetAndLookupErrorDoNotPass()
+    {
+        Page.WaitUntilExists(static page => page.ShowDelayedStatusButton, expected: true);
+        var timeout = Assert.Throws<UiOperationException>(() =>
+            Page.WaitUntilExists(static page => page.ShowDelayedStatusButton, false, timeoutMs: 1200));
+        await Assert.That(timeout.FailureContext.ExpectedValue).IsEqualTo("Exists=false");
+        await Assert.That(timeout.FailureContext.LastObservedValue).IsEqualTo("present");
+        await Assert.That(timeout.InnerException is TimeoutException).IsTrue();
+        var broken = Page.OnStatusLookup(_ => throw new InvalidOperationException("scope not found"));
+        var failure = Assert.Throws<UiOperationException>(() =>
+            broken.WaitUntilExists(static page => page.DelayedStatusLabel, false));
+        await Assert.That(failure.Message).Contains("scope not found");
+        await Assert.That(failure.FailureContext.ControlPropertyName).IsEqualTo("DelayedStatusLabel");
+    }
+
+    [Test]
+    [NotInParallel(DesktopUiConstraint)]
     public async Task WaitUntilExists_DelayedStatusWithoutExistsWait_FailsOnTextAssertion()
     {
         Exception? exception = null;
@@ -836,7 +875,7 @@ public abstract partial class MainWindowScenariosBase<TSession> : UiTestBase<TSe
         await UiAssert.TextEqualsAsync(() => Page.HierarchyResultLabel.Text, "No node selected");
     }
 
-    private void RunDelayedStatusScenario_WithWaitUntilExists()
+    protected void RunDelayedStatusScenario_WithWaitUntilExists()
     {
         Page
             .ClickButton(static page => page.ShowDelayedStatusButton)

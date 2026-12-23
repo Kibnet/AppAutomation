@@ -2,16 +2,22 @@ using AppAutomation.Abstractions;
 using AppAutomation.Avalonia.Headless.Automation;
 using AppAutomation.Avalonia.Headless.Session;
 using AppAutomation.Recorder.Avalonia;
+using AppAutomation.Recorder.Avalonia.UI;
 using AppAutomation.TUnit;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using DotnetDebug.AppAutomation.Authoring.Pages;
 using DotnetDebug.AppAutomation.Authoring.Tests.UIAutomationTests;
 using DotnetDebug.AppAutomation.TestHost;
 using DotnetDebug.AppAutomation.Configuration;
 using DotnetDebug.Avalonia;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using TUnit.Assertions;
 using TUnit.Core;
 
@@ -43,6 +49,107 @@ public sealed class MainWindowHeadlessRuntimeTests : MainWindowScenariosBase<Mai
         }
 
         await TUnit.Assertions.Assert.That("actual-state").IsEqualTo("expected-state");
+    }
+
+    [Test]
+    [NotInParallel("DesktopUi")]
+    public async Task WaitUntilExists_RecorderMenuSavesOnlyTheSelectedWait()
+    {
+        var directory = Directory.CreateTempSubdirectory("appautomation-exists-");
+        await File.WriteAllTextAsync(Path.Combine(directory.FullName, "Capture.cs"), """
+            using AppAutomation.Abstractions;
+            namespace RecordedExistence;
+            public partial class MainWindowPage(IUiControlResolver resolver) : UiPage(resolver) { }
+            public partial class Scenarios
+            {
+                private const string DesktopUiConstraint = "DesktopUi";
+                private MainWindowPage Page => throw new System.NotImplementedException();
+            }
+            """);
+        RunDelayedStatusScenario_WithWaitUntilExists();
+        var capture = await HeadlessRuntime.Session.Dispatch(async () =>
+        {
+            var window = Session.Inner.MainWindow;
+            var label = window.GetVisualDescendants().OfType<Label>()
+                .Single(c => AutomationProperties.GetAutomationId(c) == "DelayedStatusLabel");
+            var options = new AppAutomationRecorderOptions
+            {
+                ShowOverlay = false, AuthoringProjectDirectory = directory.FullName,
+                ScenarioNamespace = "RecordedExistence", ScenarioClassName = "Scenarios",
+                PageNamespace = "RecordedExistence", PageClassName = "MainWindowPage"
+            };
+            using var recorder = new RecorderSession(window, options);
+            var overlay = new RecorderOverlay();
+            overlay.Attach(recorder, options);
+            var view = new Window { Width = 1024, Height = 700, Content = overlay };
+            try
+            {
+                view.Show();
+                recorder.Start();
+                recorder.BeginCheckTargetSelection();
+                static void Click(Window root, Control target)
+                {
+                    var point = target.TranslatePoint(new Point(target.Bounds.Width / 2, target.Bounds.Height / 2), root)
+                        ?? throw new InvalidOperationException("The selected control is not attached.");
+                    root.MouseMove(point);
+                    root.MouseDown(point, MouseButton.Left);
+                    root.MouseUp(point, MouseButton.Left);
+                    Dispatcher.UIThread.RunJobs();
+                }
+                Click(window, label);
+                void Frame(string name)
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    view.UpdateLayout();
+                    using var frame = view.CaptureRenderedFrame();
+                    frame?.Save(Path.Combine(directory.FullName, name + ".png"));
+                }
+                Frame("menu");
+                var menu = view.GetVisualDescendants().OfType<MenuItem>().Single(m => Equals(m.Header, "Exists…"));
+                Click(view, menu);
+                Frame("editor");
+                var expected = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "RecorderStateExpectedValue");
+                expected.SelectedItem = false;
+                Frame("false");
+                Click(view, view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "RecorderStateAdd"));
+                recorder.Stop();
+                await UiWait.UntilAsync(() => recorder.IsBusy, static busy => !busy);
+                Frame("preview");
+                var save = await recorder.SaveAsync();
+                return (save, step: recorder.StepJournal.Single());
+            }
+            finally { view.Close(); }
+        }, CancellationToken.None);
+        await Assert.That(capture.save.Success).IsTrue().Because(capture.save.Message);
+        var source = await File.ReadAllTextAsync(capture.save.ScenarioFilePath!);
+        const string expected = "Page.WaitUntilExists(static page => page.DelayedStatusLabel, false);";
+        await Assert.That(capture.step.Preview.Trim()).IsEqualTo(expected);
+        await Assert.That(source.Split("Page.WaitUntilExists(").Length).IsEqualTo(2);
+        await Assert.That(source).Contains(expected);
+        Console.WriteLine($"Recorder artifacts: {directory.FullName}");
+        // Compile the actual saved method against the same page used in both runtime suites.
+        // Only the test host (Page + parallelization key) is supplied here.
+        var host = """
+            namespace RecordedExistence;
+            public partial class Scenarios(DotnetDebug.AppAutomation.Authoring.Pages.MainWindowPage Page)
+            {
+                private const string DesktopUiConstraint = "DesktopUi";
+            }
+            """;
+        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+            .Split(Path.PathSeparator).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(static path => MetadataReference.CreateFromFile(path));
+        var compilation = CSharpCompilation.Create("RecordedExistenceReplay",
+            [CSharpSyntaxTree.ParseText(host), CSharpSyntaxTree.ParseText(source)], references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var image = new MemoryStream();
+        var emitted = compilation.Emit(image);
+        await Assert.That(emitted.Success).IsTrue().Because(string.Join(Environment.NewLine, emitted.Diagnostics));
+        var type = System.Reflection.Assembly.Load(image.ToArray()).GetType("RecordedExistence.Scenarios")!;
+        var scenario = Activator.CreateInstance(type, Page);
+        var method = type.GetMethods().Single(m => m.IsDefined(typeof(TestAttribute), inherit: false));
+        Page.ClickButton(p => p.ShowDelayedStatusButton);
+        method.Invoke(scenario, null);
     }
 
     [Test]

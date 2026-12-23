@@ -14,6 +14,7 @@ namespace DotnetDebug.AppAutomation.Authoring.Pages;
 [UiControl("Audit", UiControlType.Label, "StateAudit")]
 [UiControl("SwitchPanel", UiControlType.Button, "SwitchPanel")]
 [UiControl("ToggleUnit", UiControlType.Button, "ToggleUnit")]
+[UiControl("ToggleUnitInGrid", UiControlType.Button, "ToggleUnitInGrid")]
 [UiControl("ToggleVolume", UiControlType.Button, "ToggleVolume")]
 [UiControl("MoveVolume", UiControlType.Button, "MoveVolume")]
 [UiControl("ScrollEnd", UiControlType.Button, "ScrollEnd")]
@@ -50,6 +51,37 @@ public sealed partial class GridStatePage(IUiControlResolver resolver) : UiPage(
         Page.WaitUntilIsReadOnly(static page => page.Table, GridRowSelector.ByCell("Area", "east").AndCell("Code", "A"), "Volume", false);
         await Assert.That(Page.ReadIsReadOnly(static page => page.Table, GridRowSelector.ByCell("Area", "west").AndCell("Code", "A"), "Unit")).IsFalse();
         Page.WaitUntilIsReadOnly(static page => page.Table, GridRowSelector.ByCell("Area", "west").AndCell("Code", "A"), "Volume", true);
+    }
+
+    private ILabelControl WrongType => Resolve<ILabelControl>(new(nameof(WrongType), UiControlType.Label, "StateInput"));
+    private IButtonControl MissingScope => Resolve<IButtonControl>(new(nameof(MissingScope), UiControlType.Button, "StateSave")
+        { Scope = new("DetachedHost", FallbackToName: false) });
+
+    public async Task VerifyExistence()
+    {
+        static async Task StillPresent(Action wait)
+        {
+            var failure = Assert.Throws<UiOperationException>(wait);
+            await Assert.That(failure.FailureContext.LastObservedValue).IsEqualTo("present");
+            await Assert.That(failure.InnerException is TimeoutException).IsTrue();
+        }
+
+        var mismatch = Assert.Throws<UiOperationException>(() => this.WaitUntilExists(p => p.WrongType, false));
+        await Assert.That(mismatch.Message).Contains("Expected Label");
+        var unavailable = Assert.Throws<UiOperationException>(() => this.WaitUntilExists(p => p.MissingScope, false, 1200));
+        await Assert.That(unavailable.FailureContext.LastObservedValue).Contains("DetachedHost");
+        await StillPresent(() => this.WaitUntilExists(p => p.SaveButton, false, 1200)); // hidden
+        await StillPresent(() => this.WaitUntilExists(p => p.More, false, 1200)); // outside the viewport
+        this.ClickButton(p => p.SwitchPanel);
+        this.WaitUntilIsVisible(p => p.SaveButton, true);
+        this.WaitUntilIsEnabled(p => p.SaveButton, false);
+        await StillPresent(() => this.WaitUntilExists(p => p.SaveButton, false, 1200)); // disabled
+        await StillPresent(() => this.WaitUntilExists(p => p.Editor, false, 1200)); // parent hidden
+        this.ClickButton(p => p.SwitchPanel);
+        this.WaitUntilIsVisible(p => p.Editor, true);
+        this.ClickButton(p => p.DuplicateInput);
+        var duplicate = Assert.Throws<UiOperationException>(() => this.WaitUntilExists(p => p.Editor, false));
+        await Assert.That(duplicate.Message).Contains("Ambiguous");
     }
 
     public async Task VerifyElements()
@@ -92,6 +124,33 @@ public sealed partial class GridStatePage(IUiControlResolver resolver) : UiPage(
         await Assert.That(this.ReadIsVisible(static page => page.Table, "Volume")).IsFalse();
         this.ClickButton(static page => page.ToggleVolume);
         this.WaitUntilIsVisible(static page => page.Table, "Volume", true);
+    }
+
+    public async Task VerifyRemovedColumn()
+    {
+        this.ClickButton(p => p.ToggleUnit);
+        this.WaitUntilIsVisible(p => p.Table, "Unit", false);
+        await Assert.That(this.ReadIsVisible(p => p.Table, "Unit")).IsFalse();
+        this.ClickButton(p => p.ToggleUnit);
+        this.WaitUntilIsVisible(p => p.Table, "Unit", true);
+
+        // Remove a visible column, not one whose IsVisible flag is already false.
+        this.ClickButton(p => p.ToggleUnitInGrid);
+        await Assert.That(this.ReadIsVisible(p => p.Table, "Unit")).IsFalse();
+        this.WaitUntilIsVisible(p => p.Table, "Unit", false);
+        await Assert.That(this.ReadIsVisible(p => p.Table, "Volume")).IsTrue();
+        await Assert.That(this.ReadIsVisible(p => p.OtherTable, "Unit")).IsTrue();
+
+        this.ClickButton(p => p.StaleState);
+        await Assert.That(() => this.ReadIsVisible(p => p.Table, "Unit"))
+            .Throws<UiOperationException>().WithMessageContaining("stale");
+        this.ClickButton(p => p.PendingState);
+        await Assert.That(() => this.ReadIsVisible(p => p.Table, "Unit"))
+            .Throws<UiOperationException>().WithMessageContaining("pending");
+        this.ClickButton(p => p.ReadyState);
+        this.ClickButton(p => p.ToggleUnitInGrid);
+        this.WaitUntilIsVisible(p => p.Table, "Unit", true);
+        await Assert.That(this.ReadIsVisible(p => p.Table, "Unit")).IsTrue();
     }
 
     public async Task VerifyCells()

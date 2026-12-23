@@ -18,6 +18,14 @@ public sealed record UiStateFact(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UiControlType? ControlType { get; init; }
 
+    /// <summary>Explicit absence, never inferred from visibility or an omitted fact.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsAbsent { get; init; }
+
+    /// <summary>Confirms that no instance of the addressed control remains in the current scope.</summary>
+    public static UiStateFact Absent(string automationId, UiControlType controlType) =>
+        new(automationId, false) { ControlType = controlType, IsAbsent = true };
+
     /// <summary>Effective visibility of the control itself, including its parents.</summary>
     public static UiStateFact Visible(string automationId, bool visible) => new(automationId, visible);
 
@@ -70,6 +78,7 @@ public sealed record UiStateSnapshot(
         foreach (var fact in Facts)
         {
             if (fact is null || string.IsNullOrWhiteSpace(fact.AutomationId)
+                || fact.IsAbsent && (fact.Value || fact.ControlType is null)
                 || fact.ControlType is { } type && (fact.ColumnName is not null || !Enum.IsDefined(type))
                 || fact.ColumnName is not null && string.IsNullOrWhiteSpace(fact.ColumnName)
                 || fact.Row is null && fact.Matches is not null

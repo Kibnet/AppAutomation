@@ -80,7 +80,8 @@ internal sealed class RecorderStepEditor : Border
         var fields = new StackPanel { Spacing = 7 };
         fields.Children.Add(new TextBlock
         {
-            Text = draft.StateAddress is not null ? "Edit check" : $"Edit {(draft.WaitForValue ? "wait" : DescribeKind(draft.EditKind))}",
+            Text = draft.ActionKind == RecordedActionKind.WaitUntilExists ? "Edit wait"
+                : draft.StateAddress is not null ? "Edit check" : $"Edit {(draft.WaitForValue ? "wait" : DescribeKind(draft.EditKind))}",
             FontWeight = FontWeight.SemiBold,
             Foreground = textBrush
         });
@@ -134,7 +135,8 @@ internal sealed class RecorderStepEditor : Border
 
         if (draft.StateAddress is { } address)
         {
-            _stateFields = new(address, draft.ValueAccessorKind, draft.BoolValue, draft.WaitForValue);
+            _stateFields = new(address, draft.ValueAccessorKind, draft.BoolValue, draft.WaitForValue,
+                draft.ActionKind == RecordedActionKind.WaitUntilExists);
             fields.Children.Add(_stateFields);
         }
         else if (draft.EditKind == RecorderStepEditKind.Assertion)

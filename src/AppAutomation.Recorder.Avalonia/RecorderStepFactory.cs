@@ -4319,7 +4319,7 @@ internal sealed partial class RecorderStepFactory
         {
             result = CreateStep(
                 resolution.NotificationRoot!,
-                new RecordedStep(RecordedActionKind.WaitUntilExists, descriptor));
+                new RecordedStep(RecordedActionKind.WaitUntilExists, descriptor, BoolValue: true));
             return true;
         }
 
@@ -6853,7 +6853,8 @@ internal sealed partial class RecorderStepFactory
 
             candidate = new RecorderAssertionCandidate(
                 ClassifyControlType(control),
-                RecordedActionKind.WaitUntilExists);
+                RecordedActionKind.WaitUntilExists,
+                BoolValue: true);
             return true;
         }
     }

@@ -163,6 +163,8 @@ internal sealed record RecorderCheckTargetSelection(
 
     public RecorderStateCheck? StateCheck { get; init; }
 
+    public RecorderStateCheck? ExistsCheck { get; init; }
+
     public string? StateCheckError { get; init; }
 }
 

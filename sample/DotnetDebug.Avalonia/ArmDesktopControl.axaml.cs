@@ -33,6 +33,13 @@ public partial class ArmDesktopControl : UserControl
         ArmShellPaneTabs.SelectedIndex = 0;
         if (Environment.GetEnvironmentVariable("APPAUTOMATION_SHELL_OVERFLOW_FIXTURE") == "1")
             ConfigureShellOverflowFixture();
+        if (Environment.GetEnvironmentVariable("APPAUTOMATION_LONG_FILTER_FIXTURE") == "1")
+        {
+            ArmStatusFilterEditor.PopupMaxHeight = 220;
+            ArmStatusFilterEditor.IsTextEditable = false;
+            for (var index = 1; index <= 12; index++)
+                ArmStatusFilterItems.Add(new($"Option {index}"));
+        }
         SelectedArmStatusFilterItems.Add(ArmStatusFilterItems[0]);
         SelectedArmStatusFilterItems.CollectionChanged += (_, _) => UpdateArmStatusFilterLabel();
         UpdateArmStatusFilterLabel();

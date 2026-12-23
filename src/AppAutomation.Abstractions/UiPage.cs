@@ -33,6 +33,37 @@ namespace AppAutomation.Abstractions;
 /// </example>
 public abstract class UiPage
 {
+    // Capture only the synchronous Resolve call of this page. In the negative case a
+    // hand-written property must disclose its address without requiring a live control.
+    [ThreadStatic] private static DefinitionCapture? _capture;
+
+    private sealed class DefinitionCapture(UiPage page, bool describeOnly)
+    {
+        internal UiPage Page => page;
+        internal bool DescribeOnly => describeOnly;
+        internal UiControlDefinition? Definition;
+        internal int Calls;
+    }
+
+    internal TControl ObserveProperty<TControl>(Func<TControl> read, out UiControlDefinition? address, bool describeOnly = false)
+    {
+        var previous = _capture;
+        var capture = _capture = new DefinitionCapture(this, describeOnly);
+        try { return read(); }
+        finally
+        {
+            _capture = previous;
+            address = capture.Calls == 1 ? capture.Definition : null;
+        }
+    }
+
+    internal UiControlDefinition DescribeProperty(Func<object?> read, string property)
+    {
+        if (ObserveProperty(read, out var address, describeOnly: true) is not null || address?.PropertyName != property)
+            throw new NotSupportedException($"'{property}' must resolve exactly one matching UI definition.");
+        return address;
+    }
+
     /// <summary>
     /// Initializes a new instance of the <see cref="UiPage"/> class.
     /// </summary>
@@ -86,6 +117,16 @@ public abstract class UiPage
         where TControl : class
     {
         ArgumentNullException.ThrowIfNull(definition);
+        if (_capture is { } capture && ReferenceEquals(capture.Page, this))
+        {
+            capture.Calls++;
+            capture.Definition = definition;
+            if (capture.DescribeOnly)
+            {
+                capture.Definition = definition with { ExistenceTargetType = typeof(TControl) };
+                return null!;
+            }
+        }
         Logger.LogDebug("Resolving control {ControlType} with locator {LocatorKind}={LocatorValue}",
             typeof(TControl).Name, definition.LocatorKind, definition.LocatorValue);
         var control = Resolver.Resolve<TControl>(definition);

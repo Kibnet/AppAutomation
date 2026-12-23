@@ -65,13 +65,16 @@ internal sealed class BorrowedWindowScope
         throw new PointerInterferenceException("The recording window lost ownership.");
     }
 
-    internal bool Owns(nint handle)
+    internal bool Owns(nint handle) =>
+        BelongsTo(handle, (nint)_request.Window, _request.ProcessId, this);
+
+    internal static bool BelongsTo(nint handle, nint owner, int processId, BorrowedWindowScope? scope = null)
     {
         for (var root = WindowsPointerBackend.RootWindow(handle); root != 0; root = GetWindow(root, 4 /* GW_OWNER */))
         {
-            if (_revoked || root == (nint)_request.Overlay ||
-                WindowsPointerBackend.WindowProcess(root) != _request.ProcessId) return false;
-            if (root == (nint)_request.Window) return true;
+            if (scope is not null && (scope._revoked || root == (nint)scope._request.Overlay)
+                || WindowsPointerBackend.WindowProcess(root) != processId) return false;
+            if (root == owner) return true;
         }
         return false;
     }

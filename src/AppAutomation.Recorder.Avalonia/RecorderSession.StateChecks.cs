@@ -70,7 +70,17 @@ internal sealed partial class RecorderSession
             hit = panel;
             stateTarget = new(panel, null, null, panel.IsEffectivelyEnabled);
         }
-        var step = _stepFactory.CreateStateCheckPrototype(stateTarget, hit, singlePath, out var error);
+        // Keep the address picked in the app, even if a transient status disappears while the menu is open.
+        var exists = selection.CanCaptureAssertions ? _stepFactory.CreateExistenceCheckPrototype(stateTarget.Target) : null;
+        if (exists is not null)
+        {
+            selection = selection with
+            {
+                ExistsCheck = new(exists, exists.Control.ProposedPropertyName, [], _journal.EditRevision)
+            };
+        }
+
+        var step = _stepFactory.CreateStateCheckPrototype(stateTarget, hit, singlePath, exists?.Control, out var error);
         if (step is null) return selection with { StateCheckError = error };
 
         error = RecorderStateAssertion.ValidateSchema(step, _options.GridAutomation);
@@ -101,6 +111,14 @@ internal sealed partial class RecorderSession
         if (selection.StateCheck is not { } check || check.Revision != _journal.EditRevision
             || _state != RecorderSessionState.Recording || IsBusy)
             return "The recording changed. Select the target again.";
+
+        if (check.Prototype.ActionKind == RecordedActionKind.WaitUntilExists)
+        {
+            var wait = check.Prototype with { BoolValue = expected };
+            return AddStep(StepCreationResult.Created(wait, "Added existence wait."), selection.Target,
+                "WaitUntil:Exists", suppressRecentDuplicate: false, useCapturedSelectorValidation: true)
+                ? null : LatestStatus;
+        }
 
         var original = check.Prototype.GridRowConditions ?? [];
         if (original.Count != (row?.Count ?? 0) || original.Where((part, index) =>

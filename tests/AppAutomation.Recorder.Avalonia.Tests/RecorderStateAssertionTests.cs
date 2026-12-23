@@ -19,6 +19,89 @@ namespace AppAutomation.Recorder.Avalonia.Tests;
 public sealed class RecorderStateAssertionTests
 {
     [Test]
+    public Task CheckOffersExistsIndependentlyOfAReadableValue() => OnUI(async () =>
+    {
+        var target = new StackPanel();
+        AutomationProperties.SetAutomationId(target, "StatusPanel");
+        var root = new StackPanel { Children = { target } };
+        using var session = CreateSession(root);
+        var overlay = Attach(session);
+        var selection = Select(session, target);
+        var menu = overlay.CreateCheckMenuForTesting(selection);
+        await Assert.That(menu.Items.OfType<MenuItem>()
+            .Count(item => Equals(item.Header, "Exists…") && item.IsEnabled)).IsEqualTo(1);
+        await Assert.That(session.StepCount).IsEqualTo(0);
+        var wait = selection with { StateCheck = selection.ExistsCheck };
+        var check = overlay.CreateStateAssertionEditorForTesting(wait);
+        await Assert.That(Find<ComboBox>(check, "RecorderStateExpectedValue").SelectedItem is true).IsTrue();
+        await Assert.That(check.GetLogicalDescendants().OfType<CheckBox>().Any()).IsFalse();
+        Click(check, "RecorderStateCancel");
+        await Assert.That(session.StepCount).IsEqualTo(0);
+
+        check = overlay.CreateStateAssertionEditorForTesting(wait);
+        Find<ComboBox>(check, "RecorderStateExpectedValue").SelectedItem = false;
+        root.Children.Clear();
+        Click(check, "RecorderStateAdd");
+        const string expected = "Page.WaitUntilExists(static page => page.StatusPanel, false);";
+        await Assert.That(session.ExportPreview()).IsEqualTo(expected);
+        var id = session.StepJournal.Single().StepId;
+        await Assert.That(session.RetryStepValidation(id)).IsTrue();
+        await Assert.That(session.StepJournal.Single().CanPersist).IsTrue();
+        var editor = OpenEditor(overlay, id);
+        await Assert.That(Find<ComboBox>(editor, "RecorderStateExpectedValue").SelectedItem is false).IsTrue();
+        Find<ComboBox>(editor, "RecorderStateExpectedValue").SelectedItem = true;
+        Click(editor, "RecorderStepEditCancel");
+        await Assert.That(session.ExportPreview()).IsEqualTo(expected);
+        editor = OpenEditor(overlay, id);
+        Find<ComboBox>(editor, "RecorderStateExpectedValue").SelectedItem = true;
+        Click(editor, "RecorderStepEditApply");
+        await Assert.That(session.StepJournal.Single().StepId).IsEqualTo(id);
+        await Assert.That(session.ExportPreview()).IsEqualTo("Page.WaitUntilExists(static page => page.StatusPanel);");
+
+        var duplicate = new StackPanel();
+        AutomationProperties.SetAutomationId(duplicate, "StatusPanel");
+        root.Children.Add(target);
+        root.Children.Add(duplicate);
+        session.RetryStepValidation(id);
+        await Assert.That(session.StepJournal.Single().CanPersist).IsFalse();
+    });
+
+    [Test]
+    public Task ExistsTargetsTheWholeNotificationAndTrueIsTheDefaultForEveryNewCheck() => OnUI(async () =>
+    {
+        var target = new Label { Content = "Complete" };
+        var notification = new Border { Child = target };
+        AutomationProperties.SetAutomationId(notification, "Toast");
+        AutomationProperties.SetAutomationId(target, "Message");
+        var root = new StackPanel { Children = { notification } };
+        var options = new AppAutomationRecorderOptions { ShowOverlay = false };
+        options.NotificationHints.Add(new RecorderNotificationHint("Toast", NotificationControlParts.ByAutomationIds("Message")));
+        using var session = new RecorderSession(RecorderTestWindow.CreateStub(), options,
+            validationRootProvider: () => root, attachWindowHandlers: false);
+        session.Start();
+        var overlay = Attach(session);
+        foreach (var expected in new[] { false, true })
+        {
+            var selection = Select(session, target);
+            await Assert.That(selection.ExistsCheck?.Prototype.Control.ControlType).IsEqualTo(UiControlType.Notification);
+            var editor = overlay.CreateStateAssertionEditorForTesting(selection with { StateCheck = selection.ExistsCheck });
+            var field = Find<ComboBox>(editor, "RecorderStateExpectedValue");
+            await Assert.That(field.SelectedItem is true).IsTrue();
+            if (!expected) field.SelectedItem = false;
+            Click(editor, "RecorderStateAdd");
+        }
+        var first = session.StepJournal.First().StepId;
+        await Assert.That(session.MoveStepToIndex(first, 1)).IsTrue();
+        await Assert.That(session.StepJournal.Last().StepId).IsEqualTo(first);
+        root.Children.Clear();
+        await Assert.That(session.RetryStepValidation(first)).IsTrue();
+        await Assert.That(session.StepJournal.Last().CanPersist).IsTrue();
+        await Assert.That(session.ExportPreview()).IsEqualTo(
+            "Page.WaitUntilExists(static page => page.Toast);" + Environment.NewLine +
+            "Page.WaitUntilExists(static page => page.Toast, false);");
+    });
+
+    [Test]
     public Task CheckOffersVisibilityForPanelWithoutTextAndDisabledButton() => OnUI(async () =>
     {
         var button = new Button { IsEnabled = false };
@@ -33,6 +116,7 @@ public sealed class RecorderStateAssertionTests
             var selection = Select(session, target);
             var menu = overlay.CreateCheckMenuForTesting(selection).Items.OfType<MenuItem>().ToArray();
             await Assert.That(menu.Any(item => Equals(item.Header, "Enable…") && item.IsEnabled)).IsTrue();
+            await Assert.That(menu.Any(item => Equals(item.Header, "Exists…") && item.IsEnabled)).IsTrue();
             await Assert.That(menu.Any(item => Equals(item.Header, "Visible…") && item.IsEnabled)).IsTrue();
             Click(overlay.CreateStateAssertionEditorForTesting(selection), "RecorderStateAdd");
         }
@@ -58,12 +142,27 @@ public sealed class RecorderStateAssertionTests
         foreach (var child in new Control[] { decoration, checkbox, slider })
         {
             var unnamed = Select(session, child);
+            await Assert.That(unnamed.ExistsCheck).IsNull();
             await Assert.That(unnamed.StateCheck).IsNull();
             await Assert.That(unnamed.StateCheckError).Contains("control itself");
         }
         var duplicate = Select(session, first);
+        await Assert.That(duplicate.ExistsCheck).IsNull();
         await Assert.That(duplicate.StateCheck).IsNull();
         await Assert.That(duplicate.StateCheckError).Contains("ambiguous");
+    });
+
+    [Test]
+    public Task CheckKeepsTheTabAsOwnerOfItsNamedHeader() => OnUI(async () =>
+    {
+        var header = new Label { Content = "Orders" };
+        var tab = new TabItem { Header = header, Content = new StackPanel() };
+        AutomationProperties.SetAutomationId(header, "OrdersCaption");
+        AutomationProperties.SetAutomationId(tab, "OrdersTab");
+        using var session = CreateSession(tab);
+        var selection = Select(session, header);
+        await Assert.That(selection.ValueSnapshot?.Prototype.ValueAccessorKind).IsEqualTo(RecorderValueAccessorKind.IsSelected);
+        await Assert.That(selection.ExistsCheck?.Prototype.Control.LocatorValue).IsEqualTo("OrdersTab");
     });
 
     [Test]

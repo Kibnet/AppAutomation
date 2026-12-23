@@ -18,10 +18,29 @@ namespace DotnetDebug.AppAutomation.FlaUI.Tests.Tests.UIAutomationTests;
 public sealed class GridPresentationFlaUiTests
 {
     [Test]
+    public Task WaitUntilExists_RequiresRemovalOfExistingControls() => VerifyState(page => page.VerifyExistence());
+
+    [Test]
+    public async Task WaitUntilExists_MissingPeerAloneDoesNotProveAbsence()
+    {
+        DesktopUiAvailabilityGuard.SkipIfUnavailable();
+        using var session = Launch("en-US", stateMode: "named");
+        var page = new GridStatePage(new FlaUiControlResolver(session.MainWindow, session.ConditionFactory));
+        page.WaitUntilExists(p => p.Editor);
+        var missing = Assert.Throws<UiOperationException>(() => page.WaitUntilExists(p => p.Unknown, false));
+        await Assert.That(missing.Message).Contains("UiStateFact.Absent");
+        var hidden = Assert.Throws<UiOperationException>(() => page.WaitUntilExists(p => p.SaveButton, false, 1200));
+        await Assert.That(hidden.FailureContext.ExpectedValue).IsEqualTo("Exists=false");
+    }
+
+    [Test]
     public Task StateOfElements() => VerifyState(page => page.VerifyElements());
 
     [Test]
     public Task StateOfColumns() => VerifyState(page => page.VerifyColumns());
+
+    [Test]
+    public Task StateOfRemovedColumn() => VerifyState(page => page.VerifyRemovedColumn());
 
     [Test]
     public Task StateOfCells() => VerifyState(page => page.VerifyCells());
@@ -45,6 +64,10 @@ public sealed class GridPresentationFlaUiTests
             .Throws<UiOperationException>().WithMessageContaining("WithStateSource");
         var row = GridRowSelector.ByCell("Area", "east").AndCell("Code", "A");
         await Assert.That(() => page.ReadIsReadOnly(static p => p.Table, row, "Unit"))
+            .Throws<UiOperationException>().WithMessageContaining("WithStateSource");
+
+        page.ClickButton(p => p.ToggleUnitInGrid);
+        await Assert.That(() => page.WaitUntilIsVisible(p => p.Table, "Unit", false))
             .Throws<UiOperationException>().WithMessageContaining("WithStateSource");
     }
 

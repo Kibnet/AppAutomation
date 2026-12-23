@@ -9,6 +9,9 @@ internal sealed partial class RecorderOverlay
 {
     private void AddStateCheckMenuItem(MenuFlyout menu, RecorderCheckTargetSelection selection)
     {
+        if (selection.ExistsCheck is { } exists)
+            AddCheckItem(menu, "Exists…", selection with { StateCheck = exists });
+
         if (selection.StateCheck is not { Prototype: var step })
         {
             if (selection.StateCheckError is { Length: > 0 } error)
@@ -16,7 +19,12 @@ internal sealed partial class RecorderOverlay
             return;
         }
 
-        var item = new MenuItem { Header = RecorderStateFields.Label(step.ValueAccessorKind) + "…" };
+        AddCheckItem(menu, RecorderStateFields.Label(step.ValueAccessorKind) + "…", selection);
+    }
+
+    private void AddCheckItem(MenuFlyout menu, string header, RecorderCheckTargetSelection selection)
+    {
+        var item = new MenuItem { Header = header };
         item.Click += (_, _) =>
         {
             if (_checkButton is null) return;
@@ -36,7 +44,7 @@ internal sealed partial class RecorderOverlay
         var check = selection.StateCheck ?? throw new InvalidOperationException("Select a state target first.");
         var step = check.Prototype;
         var fields = new RecorderStateFields(check.Address, step.ValueAccessorKind,
-            step.BoolValue, step.WaitForValue);
+            step.BoolValue, step.WaitForValue, step.ActionKind == RecordedActionKind.WaitUntilExists);
         var keys = new StackPanel { Spacing = 4 };
         var row = step.GridRowConditions?.ToArray();
         var validation = new TextBlock

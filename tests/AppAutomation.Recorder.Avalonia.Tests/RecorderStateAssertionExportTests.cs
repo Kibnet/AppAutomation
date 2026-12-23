@@ -10,6 +10,37 @@ namespace AppAutomation.Recorder.Avalonia.Tests;
 public sealed class RecorderStateAssertionExportTests
 {
     [Test]
+    public async Task WaitUntilExistsPreservesFalseAndLegacyDefaultsAcrossSaveAndRestore()
+    {
+        using var project = RecorderScenarioDestinationProject.Create(
+            RecorderScenarioDestinationSources.CompilableMainWindowPage,
+            RecorderScenarioDestinationSources.CompilableScenario);
+        var context = project.CreateSaveContext("Wait for element", "exists");
+        var options = Options(project);
+        var control = Control("SaveButton", UiControlType.Button, "StateSave");
+        var legacy = new RecordedStep(RecordedActionKind.WaitUntilExists, control, StepId: Guid.NewGuid());
+        var absent = legacy with { StepId = Guid.NewGuid(), BoolValue = false };
+        var generator = project.Generator;
+        var window = RecorderTestWindow.CreateStub();
+        var savedDraft = await generator.AutosaveAsync(window, options, [legacy, absent], null, context);
+        await Assert.That(savedDraft.Success).IsTrue().Because(savedDraft.Message);
+        var restored = await generator.RestoreAutosaveAsync(window, options, null, context);
+        await Assert.That(restored.Success).IsTrue().Because(restored.Message);
+        await Assert.That(restored.Steps.Last().StepId).IsEqualTo(absent.StepId);
+        await Assert.That(restored.Steps.Last().BoolValue).IsEqualTo(false);
+        const string expected = """
+            Page.WaitUntilExists(static page => page.SaveButton);
+            Page.WaitUntilExists(static page => page.SaveButton, false);
+            """;
+        await Assert.That(generator.GeneratePreview(restored.Steps)).IsEqualTo(expected.ReplaceLineEndings());
+        var saved = await generator.SaveAsync(window, options, restored.Steps, null, context);
+        await Assert.That(saved.Success).IsTrue().Because(saved.Message);
+        var source = await File.ReadAllTextAsync(saved.ScenarioFilePath!);
+        await Assert.That(source).Contains(expected.ReplaceLineEndings(Environment.NewLine + "        "));
+        await Assert.That(RecorderGeneratedSourceCompiler.Compile(project.RootPath)).IsEmpty();
+    }
+
+    [Test]
     public async Task SaveAndRestoreEmitOnlyTheRequestedObservations()
     {
         using var project = RecorderScenarioDestinationProject.Create(
