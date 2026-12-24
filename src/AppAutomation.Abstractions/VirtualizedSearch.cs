@@ -99,7 +99,7 @@ internal sealed class VirtualizedLookup
         }
     }
 
-    private readonly UiControlDefinition _address;
+    internal UiControlDefinition Address { get; }
     private object? _owner;
     internal UiOperationTimeoutBudget Budget { get; }
     internal bool Verified { get; private set; }
@@ -108,7 +108,7 @@ internal sealed class VirtualizedLookup
 
     private VirtualizedLookup(UiControlDefinition address, UiOperationTimeoutBudget budget)
     {
-        _address = address;
+        Address = address;
         ObserveOnly = _current?.ObserveOnly == true;
         Budget = budget;
     }
@@ -119,7 +119,7 @@ internal sealed class VirtualizedLookup
             return new(address, UiOperationTimeoutBudget.Start(5000, "virtualized control lookup"));
 
         var lookup = command.Lookup ??= new VirtualizedLookup(address, command.Budget);
-        if (lookup._address != address)
+        if (lookup.Address != address)
             throw new InvalidOperationException($"The scope or locator changed while resolving '{address.PropertyName}'.");
         lookup.Verified = false;
         return lookup;
@@ -129,7 +129,7 @@ internal sealed class VirtualizedLookup
     {
         _ = Budget.Remaining;
         if (!Equals(_owner ??= owner, owner))
-            throw new InvalidOperationException($"The window, parent or scroll viewer changed while resolving '{_address.PropertyName}'.");
+            throw new InvalidOperationException($"The window, parent or scroll viewer changed while resolving '{Address.PropertyName}'.");
     }
 
     internal void Confirm(VirtualizedHit hit)

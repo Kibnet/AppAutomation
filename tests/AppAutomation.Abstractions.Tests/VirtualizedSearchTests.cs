@@ -49,6 +49,30 @@ public sealed class VirtualizedSearchTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task VirtualizedLookupTimeoutBeforeInputKeepsOperationContext(bool afterEnabledCheck)
+    {
+        var timeout = new TimeoutException("Lookup budget exhausted.");
+        var provider = new Provider();
+        if (afterEnabledCheck)
+            provider.OnEnabledRead = () => provider.LookupTimeout = timeout;
+        else
+            provider.LookupTimeout = timeout;
+        var page = new Page(new ScopedResolver(provider.WithVirtualizedSearch("Scroll", "Option:"), () => false));
+
+        var error = Assert.Throws<UiOperationException>(() => page.SetChecked(p => p.Option, true, timeoutMs: 1200));
+
+        await Assert.That(error.InnerException).IsSameReferenceAs(timeout);
+        await Assert.That(error.FailureContext.OperationName).IsEqualTo("SetChecked");
+        await Assert.That(error.FailureContext.Timeout).IsEqualTo(TimeSpan.FromMilliseconds(1200));
+        await Assert.That(error.FailureContext.LocatorValue).IsEqualTo("Option:1");
+        await Assert.That(error.FailureContext.ControlScope?.LocatorValue).IsEqualTo("A");
+        await Assert.That(error.FailureContext.LastObservedValue).IsNull();
+        await Assert.That(provider.Inputs).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task CannotSwitchToAnotherCardWhileSettingOrVerifying(bool afterInput)
     {
         var provider = new Provider();
@@ -146,10 +170,13 @@ public sealed class VirtualizedSearchTests
         public UiRuntimeCapabilities Capabilities { get; } = new("virtualized") { SupportsClipboardText = true };
         public int Resolutions { get; private set; }
         public int Inputs { get; private set; }
+        public TimeoutException? LookupTimeout { get; set; }
+        public Action? OnEnabledRead { get; set; }
         public List<UiOperationTimeoutBudget> Budgets { get; } = [];
         public T Resolve<T>(UiControlDefinition definition) where T : class
         {
             Resolutions++;
+            if (LookupTimeout is not null) throw LookupTimeout;
             definition.Lookup!.CheckOwner(definition.Scope!.LocatorValue);
             Budgets.Add(definition.Lookup.Budget);
             definition.Lookup.Confirm(new(new(0, 1), 0, 1));
@@ -158,7 +185,14 @@ public sealed class VirtualizedSearchTests
 
         public string AutomationId => Address.LocatorValue;
         public string Name => "Option";
-        public bool IsEnabled => true;
+        public bool IsEnabled
+        {
+            get
+            {
+                OnEnabledRead?.Invoke();
+                return true;
+            }
+        }
         public bool? IsChecked { get => Inputs > 0; set => Inputs++; }
         public string Text { get; set; } = "";
         public void Invoke() => Inputs++;

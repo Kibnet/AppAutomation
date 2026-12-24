@@ -2595,13 +2595,24 @@ public static partial class UiPageExtensions
         where TSelf : UiPage
         where TControl : IUiControl
     {
-        var control = Resolve(selector, page, search, out var current);
-        WaitUntil(page, selector, () => current().IsEnabled, timeoutMs,
-            $"{kind} '{control.AutomationId}' is not enabled.",
-            expectedValue: "IsEnabled=true",
-            lastObservedValueFactory: () => $"IsEnabled={control.IsEnabled}",
-            operationName: operation, beforeWait: search.Remaining);
-        return search.InputTarget(current);
+        var startedAtUtc = DateTimeOffset.UtcNow;
+        try
+        {
+            var control = Resolve(selector, page, search, out var current);
+            WaitUntil(page, selector, () => current().IsEnabled, timeoutMs,
+                $"{kind} '{control.AutomationId}' is not enabled.",
+                expectedValue: "IsEnabled=true",
+                lastObservedValueFactory: () => $"IsEnabled={control.IsEnabled}",
+                operationName: operation, beforeWait: search.Remaining);
+            return search.InputTarget(current);
+        }
+        catch (TimeoutException ex) when (search.Lookup is { } lookup)
+        {
+            // Both the initial traversal and final target check run outside the enabled-state wait.
+            throw CreateUiOperationException(page, selector, TimeSpan.FromMilliseconds(timeoutMs), startedAtUtc,
+                $"Timed out resolving virtualized {kind} '{lookup.Address.LocatorValue}' before input.",
+                "IsEnabled=true", null, operation, ex, lookup.Address);
+        }
     }
 
     private static TControl Resolve<TSelf, TControl>(Expression<Func<TSelf, TControl>> selector, TSelf page)
@@ -3402,8 +3413,8 @@ public static partial class UiPageExtensions
     {
         var finishedAtUtc = DateTimeOffset.UtcNow;
         var propertyName = TryGetPropertyName(selector);
-        var definition = operationName == nameof(WaitUntilExists)
-            ? observedDefinition : TryGetControlDefinition(page.GetType(), propertyName);
+        var definition = observedDefinition ?? (operationName == nameof(WaitUntilExists)
+            ? null : TryGetControlDefinition(page.GetType(), propertyName));
         var lastObservedValue = TryReadLastObservedValue(lastObservedValueFactory);
         var failureContext = new UiFailureContext(
             OperationName: string.IsNullOrWhiteSpace(operationName) ? "UiOperation" : operationName,

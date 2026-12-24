@@ -75,8 +75,7 @@ public sealed class VirtualizedSearchHeadlessTests
         await Assert.That(duplicate.Failure).IsEqualTo(UiControlResolutionFailure.Ambiguous);
         var missing = Assert.Throws<UiControlResolutionException>(() => page.SetChecked(p => p.Missing, true));
         await Assert.That(missing.Failure).IsEqualTo(UiControlResolutionFailure.NotFound);
-        Assert.Throws<UiOperationException>(() => page.SetChecked(p => p.Disabled, true, timeoutMs: 1200));
-        await Assert.That(page.Changes.Text).IsEqualTo("none");
+        await page.VerifyDisabledCheckBoxes();
     }
 
     private static VirtualizedSearchPage CreatePage(DesktopAppSession session) =>

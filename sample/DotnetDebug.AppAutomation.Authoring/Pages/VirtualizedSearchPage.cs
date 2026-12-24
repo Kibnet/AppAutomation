@@ -1,4 +1,5 @@
 using AppAutomation.Abstractions;
+using TUnit.Assertions;
 
 namespace DotnetDebug.AppAutomation.Authoring.Pages;
 
@@ -20,6 +21,7 @@ public sealed partial class VirtualizedSearchPage(IUiControlResolver resolver) :
     public ICheckBoxControl Last => Box("Primary", 10);
     public ICheckBoxControl Disabled => Box("Primary", 2);
     public ICheckBoxControl Short => Box("Other", 0);
+    public ICheckBoxControl ShortDisabled => Box("Other", 1);
     public ICheckBoxControl Duplicate => Box("Duplicate", 0);
     public ITextBoxControl Input => Resolve<ITextBoxControl>(new(nameof(Input), UiControlType.TextBox, "Option:input")
         { Scope = new("Primary", FallbackToName: false) });
@@ -53,6 +55,20 @@ public sealed partial class VirtualizedSearchPage(IUiControlResolver resolver) :
     {
         if (Changes.Text != expected)
             throw new InvalidOperationException($"Expected application changes {expected}, observed {Changes.Text}.");
+    }
+
+    public async Task VerifyDisabledCheckBoxes()
+    {
+        // A slow full traversal can exhaust the input budget before the first enabled-state read.
+        this.WaitUntilIsEnabled(p => p.Disabled, false);
+        var blocked = Assert.Throws<UiOperationException>(() => this.SetChecked(p => p.Disabled, true, timeoutMs: 1200));
+        await Assert.That(blocked.InnerException).IsTypeOf<TimeoutException>();
+        await Assert.That(blocked.FailureContext.OperationName).IsEqualTo("SetChecked");
+
+        // The entire short list fits in the viewport. An unresolved target must not pass this check.
+        var disabled = Assert.Throws<UiOperationException>(() => this.SetChecked(p => p.ShortDisabled, true, timeoutMs: 1200));
+        await Assert.That(disabled.FailureContext.LastObservedValue).IsEqualTo("IsEnabled=False");
+        await Assert.That(Changes.Text).IsEqualTo("none");
     }
 
     public void VerifyTextAndButton()

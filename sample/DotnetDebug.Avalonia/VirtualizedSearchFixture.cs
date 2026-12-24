@@ -18,11 +18,11 @@ internal static class VirtualizedSearchFixture
         var panel = new StackPanel();
         panel.Children.Add(summary);
         panel.Children.Add(Card("Primary", 11));
-        panel.Children.Add(Card("Other", 2));
+        panel.Children.Add(Card("Other", 2, disabledIndex: 1));
         panel.Children.Add(Card("Duplicate", 11));
         return panel;
 
-        Control Card(string name, int count)
+        Control Card(string name, int count, int disabledIndex = 2)
         {
             var flags = new bool[count];
             var draft = "";
@@ -35,7 +35,7 @@ internal static class VirtualizedSearchFixture
                     var id = name == "Duplicate" && index == count - 1 ? 0 : index;
                     var check = new CheckBox
                     {
-                        Height = 40, Content = $"Option {index}", IsChecked = flags[index], IsEnabled = index != 2
+                        Height = 40, Content = $"Option {index}", IsChecked = flags[index], IsEnabled = index != disabledIndex
                     };
                     AutomationProperties.SetAutomationId(check, $"Option:{id}");
                     check.IsCheckedChanged += (_, _) =>
