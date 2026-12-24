@@ -68,7 +68,7 @@ public static partial class GridPresentationFixture
         var groupHeaders = Environment.GetEnvironmentVariable(GroupHeadersEnvironmentVariable);
         var withGroupHeaders = groupHeaders is "1" or "scroll";
         var stateMode = Environment.GetEnvironmentVariable(StateEnvironmentVariable);
-        var original = stateMode is "named" or "objects" ? CreateStateRows()
+        var original = stateMode is "named" or "objects" or "element" ? CreateStateRows()
             : groupHeaders == "scroll"
             ? Enumerable.Range(0, 28).Select(index => new Row { Unit = index < 24 ? "kg" : "pcs" }).ToArray()
             : withGroupHeaders ? new[] { new Row { Unit = "kg" }, new Row { Unit = "pcs" } }
@@ -175,8 +175,8 @@ public static partial class GridPresentationFixture
         var buttons = new WrapPanel();
         root.Children.Add(buttons);
         Action? publishState = null;
-        if (stateMode is "named" or "objects")
-            publishState = AddStateControls(root, grid, stateMode == "objects", AddButton);
+        if (stateMode is "named" or "objects" or "element")
+            publishState = AddStateControls(root, grid, stateMode == "objects", stateMode == "element", AddButton);
         AddButton("PopulateFirst", () =>
         {
             original[0].Components = ["Alpha", "Beta"];

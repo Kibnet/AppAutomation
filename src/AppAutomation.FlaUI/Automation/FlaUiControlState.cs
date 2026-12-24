@@ -9,13 +9,14 @@ namespace AppAutomation.FlaUI.Automation;
 public sealed partial class FlaUiControlResolver
 {
     private UiStateProbe CreateStateProbe(UiControlDefinition definition) =>
-        request => request.IsExistence ? ObserveExistence(request, definition)
+        request => request.IsExistence || definition.StateSource is { OnElement: true } || definition.VirtualizedSearch is not null
+            ? ObserveVerifiedState(request, definition)
             : request.Observe<AutomationElement>(definition, _window, FindStateElement,
                 element => element.Properties.ItemStatus.ValueOrDefault,
                 element => StateVisibility(element, definition),
                 first: (parent, locator, kind, _) => parent.FindFirst(TreeScope.Subtree, CreateCondition(locator, kind)));
 
-    private UiStateObservation ObserveExistence(UiStateRequest request, UiControlDefinition definition)
+    private UiStateObservation ObserveVerifiedState(UiStateRequest request, UiControlDefinition definition)
     {
         var borrowed = BorrowedWindowScope.Current;
         borrowed?.Verify();
@@ -25,6 +26,11 @@ public sealed partial class FlaUiControlResolver
         VerifyWindow();
         try
         {
+            if (!request.IsExistence)
+                return request.Observe<AutomationElement>(definition, _window, FindStateElement,
+                    element => element.Properties.ItemStatus.ValueOrDefault,
+                    element => StateVisibility(element, definition), identity: Identity);
+
             var roots = OwnedRoots();
             var result = request.Observe<AutomationElement>(definition, _window, Find,
                 element => element.Properties.ItemStatus.Value,
@@ -125,9 +131,9 @@ public sealed partial class FlaUiControlResolver
         return element.Properties.IsOffscreen.TryGetValue(out var offscreen) && !offscreen ? true : null;
     }
 
-    private AutomationElement? FindStateElement(AutomationElement parent, string locator, UiLocatorKind kind, bool _)
+    private AutomationElement? FindStateElement(AutomationElement parent, string locator, UiLocatorKind kind, bool includeName)
     {
-        var matches = parent.FindAll(TreeScope.Subtree, CreateCondition(locator, kind));
+        var matches = parent.FindAll(TreeScope.Subtree, CreateLocatorCondition(_conditionFactory, locator, kind, includeName));
         if (matches.Length > 1)
             throw new InvalidOperationException($"Ambiguous state target '{locator}' in the current scope.");
         return matches.SingleOrDefault();

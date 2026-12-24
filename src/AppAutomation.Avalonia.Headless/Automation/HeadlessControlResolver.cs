@@ -375,6 +375,9 @@ public sealed partial class HeadlessControlResolver : IUiControlResolver, IUiArt
 
     private AutomationElement FindElementCore(UiControlDefinition definition)
     {
+        if (definition.Lookup is not null)
+            return FindVirtualizedElement(definition);
+
         if (definition.TimePickerIntent is not null)
         {
             return FindTimePickerPart(definition);

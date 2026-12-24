@@ -1,10 +1,14 @@
+using System.Collections.ObjectModel;
 using System.Globalization;
 using AppAutomation.Abstractions;
 using AppAutomation.Avalonia.Headless.Automation;
 using AppAutomation.Avalonia.Headless.Session;
+using AppAutomation.Recorder.Avalonia;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Controls;
+using Avalonia.Data;
 using Avalonia.VisualTree;
 using DotnetDebug.AppAutomation.Authoring.Pages;
 using DotnetDebug.AppAutomation.TestHost;
@@ -17,6 +21,164 @@ namespace DotnetDebug.AppAutomation.Avalonia.Headless.Tests.Tests.UIAutomationTe
 [NotInParallel("DesktopUi")]
 public sealed class GridPresentationHeadlessTests
 {
+    [Test]
+    public async Task StateOnExistingElement()
+    {
+        using var fixture = Launch(stateMode: "element");
+        var page = GridStatePage.CreateOnElement(new HeadlessControlResolver(fixture.Window),
+            GridPresentationFixture.CreateStateCatalog(false));
+        await page.VerifyElementState();
+    }
+
+    [Test]
+    public async Task StatePublisherRespectsExistingBindingsAndForeignStatus()
+    {
+        using var fixture = Launch();
+        var result = HeadlessRuntime.Dispatch(() =>
+        {
+            var owner = new StackPanel();
+            var boundOwner = new StackPanel();
+            AutomationProperties.SetAutomationId(boundOwner, "BoundHost");
+            AutomationProperties.SetAutomationId(owner, "Host");
+            AutomationProperties.SetName(owner, "Application name");
+            fixture.Window.Content = new StackPanel { Children = { owner, boundOwner } };
+            fixture.Window.Dispatcher.RunJobs();
+            UiStatePublisher Attach() => UiStatePublisher.Attach(owner, () => true, () => []);
+            var input = new TextBox { Text = "" };
+            boundOwner.Bind(AutomationProperties.ItemStatusProperty, new Binding(nameof(TextBox.Text)) { Source = input });
+            Assert.Throws<InvalidOperationException>(() => UiStatePublisher.Attach(boundOwner, () => true, () => []));
+            using var publication = Attach();
+            Assert.Throws<InvalidOperationException>(() => Attach());
+            publication.Invalidate();
+            AutomationProperties.SetItemStatus(owner, "Taken over");
+            fixture.Window.Dispatcher.RunJobs();
+            publication.Dispose();
+            input.Text = "Application status";
+            fixture.Window.Dispatcher.RunJobs();
+            var bound = AutomationProperties.GetItemStatus(boundOwner);
+            return (bound, name: AutomationProperties.GetName(owner), status: AutomationProperties.GetItemStatus(owner),
+                children: owner.Children.Count);
+        });
+        await Assert.That(result.bound).IsEqualTo("Application status");
+        await Assert.That(result.name).IsEqualTo("Application name");
+        await Assert.That(result.status).IsEqualTo("Taken over");
+        await Assert.That(result.children).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task StatePublisherWithdrawsReadyOnFailureAndDuringAReentrantRead()
+    {
+        using var fixture = Launch();
+        var result = HeadlessRuntime.Dispatch(() =>
+        {
+            var owner = new StackPanel();
+            AutomationProperties.SetAutomationId(owner, "Host");
+            fixture.Window.Content = owner;
+            fixture.Window.Dispatcher.RunJobs();
+            var fail = false;
+            var changing = false;
+            var stalePublished = false;
+            var seen = false;
+            using var publisher = UiStatePublisher.Attach(owner, () => true, () =>
+            {
+                if (fail) throw new InvalidOperationException("Private application details");
+                if (!changing) return [UiStateFact.Visible("Target", false)];
+                changing = false;
+                owner.Tag = "new revision";
+                owner.Dispatcher.RunJobs();
+                return [UiStateFact.Visible("Target", true)];
+            }, w => w.Observe(owner));
+            owner.PropertyChanged += (_, args) =>
+            {
+                if (args.Property != AutomationProperties.ItemStatusProperty) return;
+                var status = AutomationProperties.GetItemStatus(owner);
+                seen |= status?.Contains("\"Ready\":true", StringComparison.Ordinal) == true;
+                stalePublished |= status?.Contains("\"Value\":true", StringComparison.Ordinal) == true;
+            };
+            fail = true;
+            publisher.Invalidate();
+            fixture.Window.Dispatcher.RunJobs();
+            var pending = AutomationProperties.GetItemStatus(owner);
+            fail = false;
+            changing = true;
+            publisher.Invalidate();
+            fixture.Window.Dispatcher.RunJobs();
+            return (pending, seen, stalePublished);
+        });
+        await Assert.That(result.pending).Contains("\"Ready\":false");
+        await Assert.That(result.pending).DoesNotContain("Private application details");
+        await Assert.That(result.seen).IsTrue();
+        await Assert.That(result.stalePublished).IsFalse();
+    }
+
+    [Test]
+    public async Task StatePublisherRebindsCollectionsAndRetiresQueuedWork()
+    {
+        using var fixture = Launch();
+        var result = HeadlessRuntime.Dispatch(() =>
+        {
+            var root = new StackPanel();
+            var owner = new StackPanel();
+            AutomationProperties.SetAutomationId(owner, "Host");
+            var first = new ObservableCollection<int>();
+            var active = first;
+            var reads = 0;
+            using var publisher = UiStatePublisher.Attach(owner, () => true, () =>
+            {
+                reads++;
+                return [UiStateFact.Visible("Target", active.Count != 0)];
+            }, w => w.Observe(owner).ObserveCollection(() => active));
+            void Drain()
+            {
+                fixture.Window.UpdateLayout();
+                fixture.Window.Dispatcher.RunJobs();
+            }
+            string? Status() => AutomationProperties.GetItemStatus(owner);
+            fixture.Window.Content = root;
+            root.Children.Add(owner);
+            Drain();
+            var initial = Status();
+            active = [];
+            owner.Tag = active;
+            var pending = Status();
+            Drain();
+            var before = reads;
+            first.Add(1);
+            Drain();
+            var ignored = reads == before;
+            active.Add(2);
+            active.Add(3);
+            Drain();
+            var count = reads - before;
+            var current = Status();
+            root.Children.Remove(owner);
+            Drain();
+            var cleared = !owner.IsSet(AutomationProperties.ItemStatusProperty);
+            var detached = reads;
+            active.Add(4);
+            Drain();
+            var suspended = reads == detached;
+            root.Children.Add(owner);
+            Drain();
+            var reloaded = Status();
+            publisher.Invalidate();
+            publisher.Dispose();
+            Drain();
+            return (initial, pending, ignored, count, current, cleared, suspended, reloaded,
+                disposed: !owner.IsSet(AutomationProperties.ItemStatusProperty));
+        });
+        await Assert.That(result.initial).Contains("\"Ready\":true");
+        await Assert.That(result.pending).Contains("\"Ready\":false");
+        await Assert.That(result.ignored).IsTrue();
+        await Assert.That(result.count).IsEqualTo(1);
+        await Assert.That(result.current).Contains("\"Value\":true");
+        await Assert.That(result.cleared).IsTrue();
+        await Assert.That(result.suspended).IsTrue();
+        await Assert.That(result.reloaded).Contains("\"Ready\":true");
+        await Assert.That(result.reloaded).IsNotEqualTo(result.current);
+        await Assert.That(result.disposed).IsTrue();
+    }
+
     [Test]
     public async Task WaitUntilExists_RejectsDifferentScopesMatchingIdAndName()
     {

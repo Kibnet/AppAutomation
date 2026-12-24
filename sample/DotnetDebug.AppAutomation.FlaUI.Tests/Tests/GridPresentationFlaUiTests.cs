@@ -18,6 +18,16 @@ namespace DotnetDebug.AppAutomation.FlaUI.Tests.Tests.UIAutomationTests;
 public sealed class GridPresentationFlaUiTests
 {
     [Test]
+    public async Task StateOnExistingElement()
+    {
+        DesktopUiAvailabilityGuard.SkipIfUnavailable();
+        using var session = Launch("en-US", stateMode: "element");
+        var page = GridStatePage.CreateOnElement(new FlaUiControlResolver(session.MainWindow, session.ConditionFactory),
+            GridPresentationFixture.CreateStateCatalog(false));
+        await page.VerifyElementState();
+    }
+
+    [Test]
     public Task WaitUntilExists_RequiresRemovalOfExistingControls() => VerifyState(page => page.VerifyExistence());
 
     [Test]

@@ -2,6 +2,22 @@ namespace AppAutomation.Abstractions;
 
 public static partial class UiControlResolverExtensions
 {
+    /// <summary>
+    /// Reads facts published by UiStatePublisher on a single existing control.
+    /// The control must be a stable, accessible ancestor of the addressed targets.
+    /// </summary>
+    public static IUiControlResolver WithElementStateSource(this IUiControlResolver resolver,
+        string scopeAutomationId, params string[] propertyNames)
+    {
+        ArgumentNullException.ThrowIfNull(resolver);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scopeAutomationId);
+        ArgumentNullException.ThrowIfNull(propertyNames);
+        if (propertyNames.Length == 0 || propertyNames.Any(string.IsNullOrWhiteSpace))
+            throw new ArgumentException("Provide at least one valid page property.", nameof(propertyNames));
+        return resolver.WithAdapters(new UiStateSource(scopeAutomationId, null,
+            propertyNames.ToHashSet(StringComparer.Ordinal)));
+    }
+
     internal static UiStateProbe ResolveStateRoot(this IUiControlResolver resolver, UiControlDefinition definition,
         string locator, UiLocatorKind kind, bool fallbackToName, UiControlType type = UiControlType.AutomationElement) =>
         resolver.Resolve<UiStateProbe>(definition with
@@ -31,8 +47,9 @@ public static partial class UiControlResolverExtensions
     }
 }
 
-internal sealed record UiStateSource(string ScopeId, string StatusId, HashSet<string> Properties) : IUiControlAdapter
+internal sealed record UiStateSource(string ScopeId, string? StatusId, HashSet<string> Properties) : IUiControlAdapter
 {
+    internal bool OnElement => StatusId is null;
     public bool CanResolve(Type requestedType, UiControlDefinition definition) =>
         requestedType == typeof(UiStateProbe) && Properties.Contains(definition.PropertyName);
 
@@ -61,6 +78,8 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
     internal UiControlDefinition? ObservedDefinition { get; private set; }
     private object? _windowIdentity;
     private object? _scopeIdentity;
+    private object? _publisherIdentity;
+    private object? _scrollIdentity;
     internal bool IsExistence { get; init; }
 
     // Providers differ in how they read the tree, not in how missing facts or stale owners are interpreted.
@@ -71,9 +90,9 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
         Func<T, object>? identity = null)
         where T : class
     {
-        if (IsExistence)
+        if (IsExistence || definition.StateSource is { OnElement: true } || definition.VirtualizedSearch is not null)
         {
-            if (definition.ExistenceTargetType is null)
+            if (IsExistence && definition.ExistenceTargetType is null)
                 throw new NotSupportedException("The resolver lost the existence binding.");
             ArgumentException.ThrowIfNullOrWhiteSpace(definition.LocatorValue);
             if (!Enum.IsDefined(definition.LocatorKind) || definition.Scope is { } scope
@@ -106,7 +125,8 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
         T? FindTarget(T root, string locator, UiLocatorKind kind, bool fallbackToName)
         {
             // Scoped resolution matches ID or Name in one pass. An ID hit must not hide a second scope.
-            if (IsExistence && definition.Scope is not null)
+            if (definition.Scope is not null &&
+                (IsExistence || definition.StateSource is { OnElement: true } || definition.VirtualizedSearch is not null))
                 return find(root, locator, kind, fallbackToName);
             return find(root, locator, kind) ?? (fallbackToName && kind != UiLocatorKind.Name
                 ? find(root, locator, UiLocatorKind.Name) : null);
@@ -121,12 +141,23 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
             parent = FindTarget(window, scope.LocatorValue, scope.LocatorKind, scope.FallbackToName);
             if (parent is null)
                 return new(null, $"Scope '{scope.LocatorValue}' is missing.");
-            if (IsExistence)
+            if (IsExistence || definition.StateSource is { OnElement: true } || definition.VirtualizedSearch is not null)
             {
                 var current = identity?.Invoke(parent) ?? parent;
                 if (!Equals(_scopeIdentity ??= current, current))
                     throw new InvalidOperationException($"Scope '{scope.LocatorValue}' changed during the wait.");
             }
+        }
+
+        T TargetRoot(T root)
+        {
+            if (definition.VirtualizedSearch is not { } search) return root;
+            var scroll = find(root, search.ScrollId, UiLocatorKind.AutomationId)
+                ?? throw new InvalidOperationException($"Missing scroll viewer '{search.ScrollId}' in the state scope.");
+            var current = identity?.Invoke(scroll) ?? scroll;
+            if (!Equals(_scrollIdentity ??= current, current))
+                throw new InvalidOperationException("The state scroll viewer changed during observation.");
+            return scroll;
         }
 
         UiStateObservation ConfirmAbsence()
@@ -143,9 +174,11 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
         _ = budget.Remaining;
         if (definition.StateSource is not { } source)
         {
-            var target = FindTarget(parent, definition.LocatorValue, definition.LocatorKind, definition.FallbackToName);
+            var target = FindTarget(TargetRoot(parent), definition.LocatorValue, definition.LocatorKind, definition.FallbackToName);
             if (IsExistence)
             {
+                if (target is null && definition.VirtualizedSearch is not null)
+                    return new(null, "Missing virtualized control. A published absence fact is required.");
                 if (target is null)
                     return ConfirmAbsence();
                 _ = visible(target); // Validate the native type, not visibility or availability.
@@ -172,24 +205,35 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
         var host = find(parent, source.ScopeId, UiLocatorKind.AutomationId);
         if (host is null)
             return new(null, $"State scope '{source.ScopeId}' is missing.");
+        if (source.OnElement)
+        {
+            var current = identity?.Invoke(host) ?? host;
+            if (!Equals(_publisherIdentity ??= current, current))
+                throw new InvalidOperationException("The state publisher changed during the wait.");
+        }
         var stamp = status(host);
         _ = budget.Remaining;
         // A registered publisher must advance its stamp for every change. Do not fetch
         // and deserialize the same grid on every poll. An old stamp can never pass the wait.
         if (stamp is not null && stamp == _unmatchedStamp)
             return new(null, "State still differs from the requested value; awaiting the next revision.");
-        var publisher = find(host, source.StatusId, UiLocatorKind.AutomationId);
-        if (publisher is null || string.IsNullOrEmpty(stamp) || status(publisher) is not { Length: > 0 } payload)
-            return new(null, $"State publisher '{source.StatusId}' is unavailable in scope '{source.ScopeId}'.");
+        var payload = stamp;
+        if (source.StatusId is { } statusId)
+        {
+            var publisher = find(host, statusId, UiLocatorKind.AutomationId);
+            payload = publisher is null ? null : status(publisher);
+        }
+        if (string.IsNullOrEmpty(stamp) || string.IsNullOrEmpty(payload))
+            return new(null, $"State publisher '{source.StatusId ?? source.ScopeId}' is unavailable in scope '{source.ScopeId}'.");
         _ = budget.Remaining;
-        var snapshot = UiStateSnapshot.Parse(payload);
+        var snapshot = UiStateSnapshot.Parse(payload, source.OnElement);
         if (snapshot.ScopeId != source.ScopeId || _owner is not null && _owner != snapshot.InstanceId)
             throw new InvalidOperationException($"Unexpected state owner for scope '{source.ScopeId}'.");
-        if (snapshot.Stamp != stamp || snapshot.Revision < _revision)
+        if (!source.OnElement && snapshot.Stamp != stamp || snapshot.Revision < _revision)
             return new(null, $"Scope '{source.ScopeId}' has a stale state.");
-        if (IsExistence && _owner is not null && snapshot.Revision == _revision && _lastPayload != payload)
+        if ((IsExistence || source.OnElement) && _owner is not null && snapshot.Revision == _revision && _lastPayload != payload)
             throw new InvalidOperationException("The state source changed without advancing its revision.");
-        if (IsExistence) _lastPayload = payload;
+        if (IsExistence || source.OnElement) _lastPayload = payload;
         _owner = snapshot.InstanceId;
         _revision = snapshot.Revision;
         if (!snapshot.Ready)
@@ -197,13 +241,26 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
 
         var id = definition.LocatorValue;
         var control = IsExistence
-            ? FindTarget(parent, id, UiLocatorKind.AutomationId, definition.FallbackToName)
-            : find(host, id, UiLocatorKind.AutomationId);
+            ? FindTarget(TargetRoot(parent), id, UiLocatorKind.AutomationId, definition.FallbackToName)
+            : find(TargetRoot(host), id, UiLocatorKind.AutomationId);
         _ = budget.Remaining;
         bool? nativeVisible = control is null ? null : visible(control);
         var nativeColumn = row is null && control is not null && gridColumn is not null && nativeVisible != false
             ? columnVisible?.Invoke(control, gridColumn) : null;
-        if (status(host) != stamp)
+        if (source.OnElement)
+        {
+            if (definition.Scope is { } address)
+            {
+                var scoped = FindTarget(window, address.LocatorValue, address.LocatorKind, address.FallbackToName);
+                if (scoped is null || !Equals(_scopeIdentity, identity?.Invoke(scoped) ?? scoped))
+                    return new(null, "The state scope changed during observation.");
+                parent = scoped;
+            }
+            var current = find(parent, source.ScopeId, UiLocatorKind.AutomationId);
+            if (current is null || !Equals(_publisherIdentity, identity?.Invoke(current) ?? current) || status(current) != stamp)
+                return new(null, "The state host changed during observation.");
+        }
+        else if (status(host) != stamp)
             return new(null, "State changed during observation.");
 
         var published = FindFact(snapshot, id, null, null);
@@ -217,6 +274,7 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
                 throw new InvalidOperationException("The published absence conflicts with a native control.");
             if (!IsExistence)
                 return new(null, "An absent control has no visibility or cell state.");
+            if (source.OnElement) return new(false);
             var verified = find(parent, source.ScopeId, UiLocatorKind.AutomationId);
             if (verified is null || !Equals(identity?.Invoke(verified) ?? verified, identity?.Invoke(host) ?? host)
                 || status(verified) != stamp)
@@ -232,7 +290,7 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
         if (control is null || (published?.Value ?? nativeVisible) != true)
             return new(null, "The grid is unavailable or hidden.");
 
-        var fact = FindFact(snapshot, id, column, row);
+        var fact = FindFact(snapshot, id, column, row, source.OnElement);
         if (fact is null || fact.Matches == 0)
             return new(null, "Column or row not present in the current state.");
         if (fact.Matches > 1)
@@ -278,9 +336,11 @@ internal sealed class UiStateRequest(string? column, GridRowSelector? row, UiOpe
             throw new InvalidOperationException("The published state conflicts with the native UI state.");
     }
 
-    private static UiStateFact? FindFact(UiStateSnapshot snapshot, string id, string? name, GridRowSelector? selector)
+    private static UiStateFact? FindFact(UiStateSnapshot snapshot, string id, string? name, GridRowSelector? selector, bool element = false)
     {
-        var key = selector is null ? null : GridRowSelectionSet.Key(selector);
+        var key = selector is null ? null : element
+            ? GridRowSelectionSet.Key(UiStateSnapshot.ElementKey(selector.Conditions))
+            : GridRowSelectionSet.Key(selector);
         var matches = snapshot.Facts.Where(f => f.AutomationId == id && f.ColumnName == name
             && (f.Row is null ? key is null : key is not null && GridRowSelectionSet.Key(f.Row) == key)).Take(2).ToArray();
         if (matches.Length > 1)

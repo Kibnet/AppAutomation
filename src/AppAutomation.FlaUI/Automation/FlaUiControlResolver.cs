@@ -454,6 +454,9 @@ public sealed partial class FlaUiControlResolver : IUiControlResolver, IUiArtifa
 
     private AutomationElement FindElement(UiControlDefinition definition)
     {
+        if (definition.Lookup is not null)
+            return FindVirtualizedElement(definition);
+
         if (definition.TimePickerIntent is not null)
             return FindTimePickerPart(definition, RequireTimePickerBinding(definition));
 

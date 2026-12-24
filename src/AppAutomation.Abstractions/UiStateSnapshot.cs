@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -58,6 +60,7 @@ public sealed record UiStateSnapshot(
     UiStateFact[] Facts)
 {
     private const string Prefix = "AppAutomation.State/1:";
+    private const string ElementPrefix = "AppAutomation.ElementState/1:";
 
     /// <summary>Identifies the current owner and revision in the scope's ItemStatus.</summary>
     [JsonIgnore]
@@ -68,6 +71,24 @@ public sealed record UiStateSnapshot(
     {
         Validate();
         return Prefix + JsonSerializer.Serialize(this);
+    }
+
+    // Element publications never put the original key values on the automation tree.
+    // The full canonical key includes all column names and is independent of their order.
+    internal static GridRowCondition[] ElementKey(IEnumerable<GridRowCondition> row)
+    {
+        var parts = row.ToArray();
+        if (parts.Length == 0 || parts.Any(part => string.IsNullOrWhiteSpace(part.Value)))
+            throw new InvalidOperationException("The state source requires a complete technical row key.");
+        var key = Encoding.UTF8.GetBytes(GridRowSelectionSet.Key(parts));
+        return [new("SHA256", Convert.ToHexString(SHA256.HashData(key)))];
+    }
+
+    internal string ToElementValue()
+    {
+        Validate();
+        var addresses = Facts.Select(f => f.Row is null ? f : f with { Row = ElementKey(f.Row) }).ToArray();
+        return ElementPrefix + JsonSerializer.Serialize(this with { Facts = addresses });
     }
 
     private void Validate()
@@ -90,15 +111,19 @@ public sealed record UiStateSnapshot(
         }
     }
 
-    internal static UiStateSnapshot Parse(string payload)
+    internal static UiStateSnapshot Parse(string payload, bool element = false)
     {
-        if (!payload.StartsWith(Prefix, StringComparison.Ordinal))
+        var prefix = element ? ElementPrefix : Prefix;
+        if (!payload.StartsWith(prefix, StringComparison.Ordinal))
             throw new InvalidOperationException("Unsupported UI state publication format.");
         try
         {
-            var snapshot = JsonSerializer.Deserialize<UiStateSnapshot>(payload.AsSpan(Prefix.Length))
+            var snapshot = JsonSerializer.Deserialize<UiStateSnapshot>(payload.AsSpan(prefix.Length))
                 ?? throw new InvalidOperationException("Empty UI state snapshot.");
             snapshot.Validate();
+            if (element && snapshot.Facts.Any(f => f.Row is not null
+                && f.Row is not [{ ColumnName: "SHA256", Value.Length: 64 }]))
+                throw new InvalidOperationException("Invalid cell key in the element state source.");
             return snapshot;
         }
         catch (JsonException)

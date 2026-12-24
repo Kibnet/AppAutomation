@@ -47,21 +47,23 @@ public static partial class UiPageExtensions
         where TSelf : UiPage
     {
         var budget = UiOperationTimeoutBudget.Start(timeoutMs, "text entry");
-        var textBox = Resolve(selector, page);
+        var search = new VirtualizedLookup.Command(timeoutMs, budget: budget);
+        var textBox = Resolve(selector, page, search, out var current);
         WaitUntil(
             page,
             selector,
-            () => string.Equals(textBox.Text, value, StringComparison.Ordinal),
+            () => string.Equals(current().Text, value, StringComparison.Ordinal),
             timeoutMs,
             $"TextBox '{textBox.AutomationId}' did not reach expected value.",
             expectedValue: value,
             lastObservedValueFactory: () => textBox.Text,
             beforeWait: () =>
             {
-                if (textBox is IBudgetedTextEntry entry)
+                var target = search.InputTarget(current);
+                if (target is IBudgetedTextEntry entry)
                     entry.Enter(value, budget);
                 else
-                    textBox.Enter(value);
+                    target.Enter(value);
                 return budget.Remaining;
             });
         return page;
@@ -82,15 +84,8 @@ public static partial class UiPageExtensions
         int timeoutMs = 5000)
         where TSelf : UiPage
     {
-        var button = Resolve(selector, page);
-        WaitUntil(
-            page,
-            selector,
-            () => button.IsEnabled,
-            timeoutMs,
-            $"Button '{button.AutomationId}' is not enabled.",
-            expectedValue: "IsEnabled=true",
-            lastObservedValueFactory: () => $"IsEnabled={button.IsEnabled}");
+        var search = new VirtualizedLookup.Command(timeoutMs);
+        var button = WaitForInputTarget(page, selector, "Button", timeoutMs, search);
         button.Invoke();
         return page;
     }
@@ -112,17 +107,10 @@ public static partial class UiPageExtensions
         int timeoutMs = 5000)
         where TSelf : UiPage
     {
-        var checkBox = Resolve(selector, page);
-        WaitUntil(
-            page,
-            selector,
-            () => checkBox.IsEnabled,
-            timeoutMs,
-            $"CheckBox '{checkBox.AutomationId}' is not enabled.",
-            expectedValue: "IsEnabled=true",
-            lastObservedValueFactory: () => $"IsEnabled={checkBox.IsEnabled}");
+        var search = new VirtualizedLookup.Command(timeoutMs);
+        var checkBox = WaitForInputTarget(page, selector, "CheckBox", timeoutMs, search);
         checkBox.IsChecked = isChecked;
-        WaitForCheckedState(page, selector, isChecked, timeoutMs);
+        WaitForCheckedState(page, selector, isChecked, timeoutMs, search);
         return page;
     }
 
@@ -594,13 +582,18 @@ public static partial class UiPageExtensions
         where TSelf : UiPage
     {
         var budget = UiOperationTimeoutBudget.Start(timeoutMs, "spinner");
-        var textBox = Resolve(selector, page);
+        var search = new VirtualizedLookup.Command(timeoutMs, budget: budget);
+        var textBox = Resolve(selector, page, search, out var current);
         var expected = value.ToString(CultureInfo.InvariantCulture);
-        textBox.Enter(expected);
+        var target = search.InputTarget(current);
+        if (search.Lookup is not null && target is IBudgetedTextEntry entry)
+            entry.Enter(expected, budget);
+        else
+            target.Enter(expected);
         WaitUntil(
             page,
             selector,
-            () => string.Equals(textBox.Text?.Trim(), expected, StringComparison.Ordinal),
+            () => string.Equals(current().Text?.Trim(), expected, StringComparison.Ordinal),
             budget.RemainingMilliseconds,
             $"Spinner-like text box '{textBox.AutomationId}' did not reach expected value.",
             expectedValue: expected,
@@ -1442,6 +1435,7 @@ public static partial class UiPageExtensions
         var accessor = selector.Compile();
         var lastObservedValue = "<not checked>";
         var timeoutMessage = $"Control did not appear. WaitUntilExists: {TryGetPropertyName(selector)}.";
+        var search = new VirtualizedLookup.Command(timeoutMs, observeOnly: true);
         UiControlDefinition? address = null;
         var waitOptions = new UiWaitOptions
         {
@@ -1456,7 +1450,7 @@ public static partial class UiPageExtensions
                 {
                     try
                     {
-                        var control = page.ObserveProperty(() => accessor(page), out address);
+                        var control = search.Resolve(() => page.ObserveProperty(() => accessor(page), out address));
                         lastObservedValue = control is null
                             ? "<not found: selector returned null>"
                             : DescribeResolvedControl<TControl>(control);
@@ -1529,15 +1523,17 @@ public static partial class UiPageExtensions
         int timeoutMs = 5000)
         where TSelf : UiPage
     {
-        var control = Resolve(selector, page);
+        var search = new VirtualizedLookup.Command(timeoutMs);
+        var control = Resolve(selector, page, search, out var current);
         WaitUntil(
             page,
             selector,
-            () => control.IsEnabled == expected,
+            () => current().IsEnabled == expected,
             timeoutMs,
             $"Control '{control.AutomationId}' did not reach expected enabled state.",
             expectedValue: $"IsEnabled={expected}",
-            lastObservedValueFactory: () => $"IsEnabled={control.IsEnabled}");
+            lastObservedValueFactory: () => $"IsEnabled={control.IsEnabled}",
+            beforeWait: search.Remaining);
         return page;
     }
 
@@ -1558,7 +1554,8 @@ public static partial class UiPageExtensions
         int timeoutMs = 5000)
         where TSelf : UiPage
     {
-        WaitForCheckedState(page, selector, expected, timeoutMs);
+        var search = new VirtualizedLookup.Command(timeoutMs);
+        WaitForCheckedState(page, selector, expected, timeoutMs, search);
         return page;
     }
 
@@ -1567,6 +1564,7 @@ public static partial class UiPageExtensions
         Expression<Func<TSelf, ICheckBoxControl>> selector,
         bool expected,
         int timeoutMs,
+        VirtualizedLookup.Command search,
         [CallerMemberName] string operationName = "")
         where TSelf : UiPage
     {
@@ -1581,7 +1579,7 @@ public static partial class UiPageExtensions
             {
                 try
                 {
-                    var checkBox = resolve(page);
+                    var checkBox = search.Resolve(() => resolve(page));
                     if (checkBox is null or IUiControlAvailability { IsAvailable: false })
                     {
                         lastObserved = "<check box unavailable>";
@@ -1603,7 +1601,8 @@ public static partial class UiPageExtensions
             $"CheckBox '{TryGetPropertyName(selector)}' did not reach expected checked state.",
             expectedValue: $"IsChecked={expected}",
             lastObservedValueFactory: () => lastObserved,
-            operationName: operationName);
+            operationName: operationName,
+            beforeWait: search.Remaining);
     }
 
     /// <summary>
@@ -1989,15 +1988,17 @@ public static partial class UiPageExtensions
         int timeoutMs = 5000)
         where TSelf : UiPage
     {
-        var control = Resolve(selector, page);
+        var search = new VirtualizedLookup.Command(timeoutMs);
+        var control = Resolve(selector, page, search, out var current);
         WaitUntil(
             page,
             selector,
-            () => string.Equals(control.Name, expectedText, StringComparison.Ordinal),
+            () => string.Equals(current().Name, expectedText, StringComparison.Ordinal),
             timeoutMs,
             $"Control '{control.AutomationId}' did not reach expected name.",
             expectedValue: expectedText,
-            lastObservedValueFactory: () => control.Name);
+            lastObservedValueFactory: () => control.Name,
+            beforeWait: search.Remaining);
         return page;
     }
 
@@ -2018,15 +2019,17 @@ public static partial class UiPageExtensions
         int timeoutMs = 5000)
         where TSelf : UiPage
     {
-        var control = Resolve(selector, page);
+        var search = new VirtualizedLookup.Command(timeoutMs);
+        var control = Resolve(selector, page, search, out var current);
         WaitUntil(
             page,
             selector,
-            () => control.Name.Contains(expectedPart, StringComparison.Ordinal),
+            () => current().Name.Contains(expectedPart, StringComparison.Ordinal),
             timeoutMs,
             $"Control '{control.AutomationId}' did not contain expected text in name.",
             expectedValue: $"Contains '{expectedPart}'",
-            lastObservedValueFactory: () => control.Name);
+            lastObservedValueFactory: () => control.Name,
+            beforeWait: search.Remaining);
         return page;
     }
 
@@ -2568,6 +2571,37 @@ public static partial class UiPageExtensions
             GridCellEditorKind.CheckBox,
             commitMode,
             timeoutMs: timeoutMs);
+    }
+
+    // Keep the original handle for ordinary controls. For a virtualized control, run the
+    // same getter again so an outer active-card resolver cannot silently redirect the action.
+    private static TControl Resolve<TSelf, TControl>(Expression<Func<TSelf, TControl>> selector, TSelf page,
+        VirtualizedLookup.Command search, out Func<TControl> current)
+        where TSelf : UiPage
+        where TControl : IUiControl
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        ArgumentNullException.ThrowIfNull(page);
+        var getter = selector.Compile();
+        TControl Read() => getter(page) ?? throw new InvalidOperationException("Selector returned null.");
+        var initial = search.Resolve(Read);
+        current = search.Lookup is null ? () => initial : () => search.Resolve(Read);
+        return initial;
+    }
+
+    private static TControl WaitForInputTarget<TSelf, TControl>(TSelf page,
+        Expression<Func<TSelf, TControl>> selector, string kind, int timeoutMs, VirtualizedLookup.Command search,
+        [CallerMemberName] string operation = "")
+        where TSelf : UiPage
+        where TControl : IUiControl
+    {
+        var control = Resolve(selector, page, search, out var current);
+        WaitUntil(page, selector, () => current().IsEnabled, timeoutMs,
+            $"{kind} '{control.AutomationId}' is not enabled.",
+            expectedValue: "IsEnabled=true",
+            lastObservedValueFactory: () => $"IsEnabled={control.IsEnabled}",
+            operationName: operation, beforeWait: search.Remaining);
+        return search.InputTarget(current);
     }
 
     private static TControl Resolve<TSelf, TControl>(Expression<Func<TSelf, TControl>> selector, TSelf page)
@@ -3219,16 +3253,18 @@ public static partial class UiPageExtensions
         where TSelf : UiPage
         where TControl : IUiControl
     {
-        var control = Resolve(selector, page);
+        var search = new VirtualizedLookup.Command(timeoutMs);
+        var control = Resolve(selector, page, search, out var current);
         WaitUntil(
             page,
             selector,
-            () => predicate(textAccessor(control)),
+            () => predicate(textAccessor(current())),
             timeoutMs,
             $"Control '{control.AutomationId}' did not reach expected {valueLabel}.",
             expectedValue: expectedValue,
             lastObservedValueFactory: () => textAccessor(control),
-            operationName: operationName);
+            operationName: operationName,
+            beforeWait: search.Remaining);
         return page;
     }
 
