@@ -330,7 +330,7 @@
                                        FontWeight="SemiBold"
                                        Foreground="{DynamicResource RecorderText}" />
                             <Button x:Name="CallMethodButton" Grid.Column="1"
-                                    Content="Вызвать метод…" Padding="8,3" IsVisible="False"
+                                    Content="Call method…" Padding="8,3" IsVisible="False"
                                     automation:AutomationProperties.AutomationId="RecorderCallMethod" />
                         </Grid>
                         <TextBlock x:Name="JournalEmptyText"

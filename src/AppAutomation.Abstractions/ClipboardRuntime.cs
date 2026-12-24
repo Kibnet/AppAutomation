@@ -77,9 +77,12 @@ public static class ClipboardPageExtensions
         }
 
         var budget = UiOperationTimeoutBudget.Start(timeoutMs, "clipboard-paste");
+        var search = new VirtualizedLookup.Command(timeoutMs, budget: budget);
         var resolveTarget = selector.Compile();
-        var target = resolveTarget(page)
-            ?? throw new InvalidOperationException("Selector returned null.");
+        ITextBoxControl Read() => resolveTarget(page) ?? throw new InvalidOperationException("Selector returned null.");
+        var target = search.Resolve(Read);
+        if (search.Lookup is not null)
+            target = search.InputTarget(() => search.Resolve(Read));
         if (target is not IClipboardPasteTarget pasteTarget)
         {
             throw new NotSupportedException(
@@ -91,7 +94,7 @@ public static class ClipboardPageExtensions
             .ConfigureAwait(false);
 
         var result = await UiWait.TryUntilAsync(
-                () => resolveTarget(page).Text,
+                () => search.Resolve(Read).Text,
                 actual => string.Equals(actual, expectedText, StringComparison.Ordinal),
                 new UiWaitOptions
                 {

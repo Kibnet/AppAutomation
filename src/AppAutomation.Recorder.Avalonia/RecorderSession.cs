@@ -275,7 +275,7 @@ internal sealed partial class RecorderSession :
         || _copiedValueCommitTask is not null
         || _isRestoringAutosave;
 
-    public string BusyDescription => MethodCapturePaused ? "Пауза" : _persistence.IsBusy ? _persistence.BusyDescription
+    public string BusyDescription => MethodCapturePaused ? "Paused" : _persistence.IsBusy ? _persistence.BusyDescription
         : _copiedValueCommitTask is not null ? "Copy value..."
         : _isRestoringAutosave ? "Restoring autosave..."
         : string.Empty;
@@ -6046,7 +6046,7 @@ internal sealed partial class RecorderSession :
         Func<CancellationToken, Task<RecorderSaveResult>> operation,
         CancellationToken cancellationToken)
     {
-        if (MethodCapturePaused) return Task.FromResult(RecorderSaveResult.Failed("Сначала завершите выполнение метода."));
+        if (MethodCapturePaused) return Task.FromResult(RecorderSaveResult.Failed("Wait for the method to finish first."));
         lock (_persistence.SyncRoot)
         {
             if (_copiedValueCommitTask is not null)
@@ -6220,7 +6220,7 @@ internal sealed partial class RecorderSession :
             return step.ValidationMessage!;
         }
 
-        if (step.MethodCall is { } method) return $"Вызвать {method.Name}() при запуске теста.";
+        if (step.MethodCall is { } method) return $"Call {method.Name}() when the test runs.";
 
         if (step.ActionKind == RecordedActionKind.CaptureCheckpoint)
         {

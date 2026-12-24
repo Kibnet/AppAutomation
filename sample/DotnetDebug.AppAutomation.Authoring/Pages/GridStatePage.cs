@@ -30,8 +30,67 @@ namespace DotnetDebug.AppAutomation.Authoring.Pages;
 [UiControl("ReadyState", UiControlType.Button, "ReadyState")]
 [UiControl("DuplicateInput", UiControlType.Button, "DuplicateInput")]
 [UiControl("DetachState", UiControlType.Button, "DetachState")]
+[UiControl("Card", UiControlType.TabItem, "StateCard", FallbackToName = false)]
+[UiControl("CloseCard", UiControlType.Button, "CloseCard")]
 public sealed partial class GridStatePage(IUiControlResolver resolver) : UiPage(resolver)
 {
+    public static GridStatePage CreateOnElement(IUiControlResolver resolver, GridAutomationCatalog catalog) =>
+        new(new SaveScope(resolver.WithGridAutomation(catalog)
+            .WithElementStateSource("StateScope", nameof(Table), nameof(OtherTable), nameof(SaveButton),
+                nameof(Editor), nameof(Panel), nameof(Card), nameof(Unknown))));
+
+    private sealed class SaveScope(IUiControlResolver inner) : IUiControlResolver
+    {
+        public UiRuntimeCapabilities Capabilities => inner.Capabilities;
+        public T Resolve<T>(UiControlDefinition definition) where T : class =>
+            inner.Resolve<T>(definition.PropertyName == nameof(SaveButton)
+                ? definition with { Scope = new("StateScope", FallbackToName: true) } : definition);
+    }
+
+    public async Task VerifyElementState()
+    {
+        this.WaitUntilIsVisible(p => p.Editor, true);
+        await Assert.That(() => this.ReadIsVisible(p => p.SaveButton))
+            .Throws<UiOperationException>().WithMessageContaining("Ambiguous");
+        await Assert.That(() => this.WaitUntilIsVisible(p => p.SaveButton, false))
+            .Throws<UiOperationException>().WithMessageContaining("Ambiguous");
+        await StillPresent(() => this.WaitUntilExists(p => p.Card, false, 1200)); // Inactive, but not closed.
+        this.ClickButton(p => p.CloseCard);
+        this.WaitUntilExists(p => p.Card, false);
+        this.WaitUntilIsVisible(p => p.SaveButton, false);
+        this.ClickButton(p => p.SwitchPanel);
+        this.WaitUntilIsVisible(p => p.Panel, false);
+        this.WaitUntilIsVisible(p => p.Editor, false);
+        await StillPresent(() => this.WaitUntilExists(p => p.Editor, false, 1200));
+        this.ClickButton(p => p.SwitchPanel);
+        this.WaitUntilIsVisible(p => p.Editor, true);
+
+        var row = GridRowSelector.ByCell("Code", "A").AndCell("Area", "west");
+        await Assert.That(this.ReadIsReadOnly(p => p.Table, row, "Volume")).IsTrue();
+        await Assert.That(this.ReadIsReadOnly(p => p.Table, row, "Unit")).IsFalse();
+        await Assert.That(Audit.Text).Contains("edits=0/0/0/0;");
+        this.ClickButton(p => p.ToggleUnit);
+        this.WaitUntilIsVisible(p => p.Table, "Unit", false);
+        this.ClickButton(p => p.ToggleUnit);
+        this.WaitUntilIsVisible(p => p.Table, "Unit", true);
+        this.ClickButton(p => p.ToggleUnitInGrid);
+        this.WaitUntilIsVisible(p => p.Table, "Unit", false);
+        await Assert.That(this.ReadIsVisible(p => p.Table, "Unit")).IsFalse();
+        await Assert.That(this.ReadIsVisible(p => p.OtherTable, "Unit")).IsTrue();
+        await Assert.That(this.ReadIsVisible(p => p.Table, "Volume")).IsTrue();
+        this.ClickButton(p => p.ToggleUnitInGrid);
+        this.WaitUntilIsVisible(p => p.Table, "Unit", true);
+        this.ClickButton(p => p.PendingState);
+        await Assert.That(() => this.ReadIsVisible(p => p.SaveButton))
+            .Throws<UiOperationException>().WithMessageContaining("pending");
+        this.ClickButton(p => p.ReadyState);
+        this.WaitUntilIsVisible(p => p.SaveButton, false);
+        await Assert.That(() => this.ReadIsVisible(p => p.Unknown)).Throws<UiOperationException>();
+        await Assert.That(Audit.Text).Contains("edits=0/0/0/0;");
+        // The same column checks as the original publisher, including the loaded empty table.
+        await VerifyColumns();
+    }
+
     public static GridStatePage Create(IUiControlResolver resolver, GridAutomationCatalog catalog) =>
         new(resolver.WithGridAutomation(catalog)
             .WithSingleSelect(nameof(Composite), SingleSelectParts.ByAutomationIds("StatePanel", "ClosedList"))
@@ -57,15 +116,15 @@ public sealed partial class GridStatePage(IUiControlResolver resolver) : UiPage(
     private IButtonControl MissingScope => Resolve<IButtonControl>(new(nameof(MissingScope), UiControlType.Button, "StateSave")
         { Scope = new("DetachedHost", FallbackToName: false) });
 
+    private static async Task StillPresent(Action wait)
+    {
+        var failure = Assert.Throws<UiOperationException>(wait);
+        await Assert.That(failure.FailureContext.LastObservedValue).IsEqualTo("present");
+        await Assert.That(failure.InnerException is TimeoutException).IsTrue();
+    }
+
     public async Task VerifyExistence()
     {
-        static async Task StillPresent(Action wait)
-        {
-            var failure = Assert.Throws<UiOperationException>(wait);
-            await Assert.That(failure.FailureContext.LastObservedValue).IsEqualTo("present");
-            await Assert.That(failure.InnerException is TimeoutException).IsTrue();
-        }
-
         var mismatch = Assert.Throws<UiOperationException>(() => this.WaitUntilExists(p => p.WrongType, false));
         await Assert.That(mismatch.Message).Contains("Expected Label");
         var unavailable = Assert.Throws<UiOperationException>(() => this.WaitUntilExists(p => p.MissingScope, false, 1200));

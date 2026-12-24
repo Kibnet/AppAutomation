@@ -221,6 +221,12 @@ While recording, select **Check**, point to the control, choose **Exists…**, t
 
 `Page.WaitUntilExists(p => p.Status, false)` does not require the control to appear first. Hidden, disabled or offscreen controls still exist. Headless checks attached controls. UI Automation may omit hidden controls entirely, so FlaUI requires explicit confirmation of absence via `WithStateSource` and `UiStateFact.Absent`. A missing fact, stale snapshot or missing window is not confirmation. See the [publisher](../../sample/DotnetDebug.Avalonia/MainWindow.axaml.cs) and [binding](../../sample/DotnetDebug.AppAutomation.Authoring/Pages/MainWindowPage.cs).
 
+## 14. Single-element state and virtualized controls
+
+Instead of two separate IDs in `WithStateSource`, reserve the unused ItemStatus of an existing accessible ancestor using `UiStatePublisher.Attach`. Bind the same ID with `WithElementStateSource`. Provide only technical identities and current UI facts, never text field contents. Wire loading and collection changes on the UI thread, invalidate external changes explicitly, and dispose the binding when the view is retired. The [sample](../../sample/DotnetDebug.Avalonia/GridPresentationFixture.State.cs) demonstrates both contracts.
+
+`resolver.WithVirtualizedSearch("OptionsScroll", automationIdPrefix: "Option:")` applies only to exact AutomationId lookups within the caller's explicit parent scope. Use `propertyNames: new[] { "Last" }` instead of a prefix to narrow it to specific page properties. The page can use ordinary `SetChecked` and `WaitUntilIsChecked`; a missing virtual peer alone does not prove removal. See the [shared page](../../sample/DotnetDebug.AppAutomation.Authoring/Pages/VirtualizedSearchPage.cs).
+
 ## Русская версия
 
 [English](#appautomation-advanced-integration) | **Русский**
@@ -600,3 +606,36 @@ AutomationProperties.SetItemStatus(scope, snapshot.Stamp);
 ```
 
 Публикуйте `Absent` только после удаления последнего экземпляра. Для скрытого или отключённого контрола публикуйте его фактическую видимость. Отсутствие факта, устаревшие данные, потеря окна и ошибка поиска не подтверждают удаление. Если элемент только скрывается, выбирайте **Visible… → False**.
+
+## 15. Состояние на существующем элементе
+
+Вместо двух узлов из предыдущего примера выберите **существующую** доступную в UIA область с постоянным AutomationId, например `CardScope`. Выделите для неё свободный ItemStatus. Не используйте для этого поле с привязкой, даже если его значение сейчас пусто.
+
+```csharp
+// В представлении Avalonia, namespace AppAutomation.Recorder.Avalonia
+var binding = UiStatePublisher.Attach(panel,
+    isReady: () => !loader.IsLoading && !loader.HasError,
+    read: ReadFacts,
+    watch: w => w.Observe(loader, grid, column)
+        .ObserveCollection(() => grid.Columns)
+        .ObserveCollection(() => grid.ItemsSource as INotifyCollectionChanged));
+
+// Одинаково для Headless и FlaUI, namespace AppAutomation.Abstractions
+resolver = resolver.WithElementStateSource("CardScope", "Table", "Card", "Panel");
+```
+
+`ReadFacts` — функция приложения, возвращающая `IEnumerable<UiStateFact>`. Она сообщает о реальном состоянии адресованных контролов: например, `UiStateFact.Absent("CardTab", UiControlType.TabItem)` после закрытия вкладки или `UiStateFact.Column("TableGrid", "Volume", false)` для известной удалённой колонки. Строки в регистрации — **имена свойств страницы**, в фактах — **AutomationId**. Для ячейки передавайте полный устойчивый ключ и число совпадений; в новый пакет попадает отпечаток ключа. Не используйте пользовательский текст и секреты как идентификаторы. Не публикуйте объект данных или его значения.
+
+Работайте в UI-потоке. При замене коллекции наблюдайте также владельца свойства. По сигналам вне `Observe` вызывайте `binding.Invalidate()` сразу при изменении исходных данных. При выгрузке области рабочие подписки снимаются, при повторной загрузке создаётся новый экземпляр публикации. При окончательном закрытии вызовите `binding.Dispose()`. До готовности, при ошибке чтения или потере владельца старый ответ не используется. Издатель не заменяет чужое значение. Старые пары `WithStateSource` продолжат работать; меняйте публикацию и чтение конкретной области вместе.
+
+## 16. Поиск перед обращением к флажку
+
+```csharp
+// Под внешним резолвером, который задаёт definition.Scope активной карточки:
+resolver = resolver.WithVirtualizedSearch("OptionsScroll", automationIdPrefix: "Option:");
+// Альтернатива префиксу: propertyNames: new[] { "First", "Last" }
+Page.WaitUntilIsChecked(p => p.Last, false);
+Page.SetChecked(p => p.Last, true);
+```
+
+Укажите AutomationId **самого ScrollViewer** (во FlaUI требуется ScrollPattern). Область поиска задаёт родительский `UiControlScope`, а не всё окно. Префикс выбирает правило, не заменяет полное совпадение ID. Для поиска допускается прокрутка всего диапазона до изменения флажка, чтобы обнаружить дубли. При смене карточки, неоднозначности или невозможности подтвердить движение операция завершается ошибкой. Проверка исчезновения не прокручивает список: для ещё не созданного виртуализированного элемента без явного факта отсутствие не подтверждается.

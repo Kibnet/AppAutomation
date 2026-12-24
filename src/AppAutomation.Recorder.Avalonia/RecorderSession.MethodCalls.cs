@@ -29,10 +29,10 @@ internal sealed partial class RecorderSession
             if (_isDisposed) return "Recorder is closed.";
             if (!HasAuthoringProject) return "Configure an authoring project.";
             if (IsScenarioSelectionEnabled && _scenarioTarget.Selected is null)
-                return _scenarioTarget.DiscoveryError ?? "Сначала выберите назначение сценария.";
+                return _scenarioTarget.DiscoveryError ?? "Select a scenario destination first.";
             if (IsBusy) return BusyDescription;
             if (_targetSelectionMode != RecorderTargetSelectionMode.None)
-                return "Завершите выбор элемента приложения.";
+                return "Finish selecting a control in the application.";
             return null;
         }
     }
@@ -62,13 +62,13 @@ internal sealed partial class RecorderSession
         if (error is not null) return false;
         if (choice.Reference is not { IsWellFormed: true })
         {
-            error = "Не удалось подтвердить выбранный метод.";
+            error = "Couldn’t verify the selected method.";
             return false;
         }
 
         if (target != MethodCallTarget || !MatchesMethodDestination(choice.Reference))
         {
-            error = "Назначение сценария изменилось. Откройте список методов ещё раз.";
+            error = "The destination changed. Reopen the method list.";
             return false;
         }
 
@@ -86,7 +86,7 @@ internal sealed partial class RecorderSession
 
             var validation = ApplyScenarioGraphValidation();
             UpdateLatestPreviewFromSteps();
-            SetStatusAfterGraphValidation(validation, $"Вызов {choice.Name}() добавлен в сценарий.", RecorderValidationStatus.Valid);
+            SetStatusAfterGraphValidation(validation, $"Added {choice.Name}() to the scenario.", RecorderValidationStatus.Valid);
             RequestAutosaveIfRecording();
             return true;
         }
@@ -118,7 +118,7 @@ internal sealed partial class RecorderSession
             || (_pendingTextBox is { } input && _stepFactory.ShouldRetainPendingTextForCompositeSelection(input))
             || _presenterTimeTransaction is { ConfirmRequested: false })
         {
-            error = "Сначала завершите текущее действие в приложении.";
+            error = "Finish the current action in the application first.";
             return false;
         }
 
@@ -127,7 +127,7 @@ internal sealed partial class RecorderSession
             FlushConfirmedPresenterTime();
             if (_presenterTimeTransaction is { ConfirmRequested: true })
             {
-                error = "Дождитесь подтверждения предыдущего действия.";
+                error = "Wait for the previous action to complete.";
                 return false;
             }
             FlushPendingText();

@@ -334,31 +334,31 @@ public sealed partial class RecorderScenarioDestinationTests
                 var startId = session.StepJournal.Single().StepId;
                 await Assert.That(MethodStepWarning(overlay, startId)).IsEqualTo(string.Empty);
                 await overlay.OpenMethodPickerAsync();
-                await Assert.That(ChoiceLabel(overlay, "Start")).Contains("Уже добавлен: шаг 1");
+                await Assert.That(ChoiceLabel(overlay, "Start")).Contains("Already added: step 1");
                 var nested = FindChoice(overlay, "FromRoot");
-                await Assert.That(AutomationProperties.GetName(nested)).Contains("Входит в шаг 1: Start()");
+                await Assert.That(AutomationProperties.GetName(nested)).Contains("Called by step 1: Start()");
                 nested.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 await Assert.That(session.StepJournal[1].Preview).IsEqualTo("FromRoot();");
                 var nestedId = session.StepJournal[1].StepId;
-                await Assert.That(MethodStepWarning(overlay, startId)).Contains("FromRoot(), который также добавлен в шаге 2");
-                await Assert.That(MethodStepWarning(overlay, nestedId)).Contains("FromRoot() также вызывается внутри шага 1: Start()");
+                await Assert.That(MethodStepWarning(overlay, startId)).Contains("FromRoot(), also added in step 2");
+                await Assert.That(MethodStepWarning(overlay, nestedId)).Contains("FromRoot() is also called by step 1: Start()");
                 await Assert.That(session.MoveStep(nestedId, RecorderStepMoveDirection.Earlier)).IsTrue();
-                await Assert.That(MethodStepWarning(overlay, startId)).Contains("в шаге 1");
-                await Assert.That(MethodStepWarning(overlay, nestedId)).Contains("внутри шага 2: Start()");
+                await Assert.That(MethodStepWarning(overlay, startId)).Contains("in step 1");
+                await Assert.That(MethodStepWarning(overlay, nestedId)).Contains("called by step 2: Start()");
                 session.SetStepIgnored(nestedId, true);
                 await Assert.That(MethodStepWarning(overlay, startId)).IsEqualTo(string.Empty);
                 await Assert.That(MethodStepWarning(overlay, nestedId)).IsEqualTo(string.Empty);
                 session.SetStepIgnored(nestedId, false);
-                await Assert.That(MethodStepWarning(overlay, startId)).Contains("в шаге 1");
+                await Assert.That(MethodStepWarning(overlay, startId)).Contains("in step 1");
                 session.RemoveStep(startId);
                 await Assert.That(MethodStepWarning(overlay, nestedId)).IsEqualTo(string.Empty);
                 await overlay.OpenMethodPickerAsync();
-                await Assert.That(ChoiceLabel(overlay, "Start")).Contains("Повторит вызов из шага 1: FromRoot()");
+                await Assert.That(ChoiceLabel(overlay, "Start")).Contains("Repeats the call in step 1: FromRoot()");
                 session.SetStepIgnored(nestedId, true);
-                await Assert.That(ChoiceLabel(overlay, "Start")).DoesNotContain("Повторит вызов");
+                await Assert.That(ChoiceLabel(overlay, "Start")).DoesNotContain("Repeats the call");
                 session.SetStepIgnored(nestedId, false);
                 session.RemoveStep(nestedId);
-                await Assert.That(ChoiceLabel(overlay, "Start")).DoesNotContain("Повторит вызов");
+                await Assert.That(ChoiceLabel(overlay, "Start")).DoesNotContain("Repeats the call");
                 FindChoice(overlay, "Start").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
                 session.Start();
@@ -401,7 +401,7 @@ public sealed partial class RecorderScenarioDestinationTests
                 await Assert.That(searchStep.CanPersist).IsTrue().Because(searchStep.StatusMessage);
                 await overlay.OpenMethodPickerAsync();
                 FindChoice(overlay, "FromRoot").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                await Assert.That(MethodStepWarning(overlay, session.StepJournal[^1].StepId)).Contains("внутри шага 1: Start()");
+                await Assert.That(MethodStepWarning(overlay, session.StepJournal[^1].StepId)).Contains("called by step 1: Start()");
 
                 session.Stop();
                 var savedPath = project.SourcePath("Recorded/MethodScenarios.RecorderScenarios.g.cs");
@@ -424,7 +424,7 @@ public sealed partial class RecorderScenarioDestinationTests
                     await Assert.That(source).DoesNotContain("Finish();");
                     await Assert.That(source).Contains(searchStatement);
                     await Assert.That(source).Contains("FromRoot();");
-                    await Assert.That(source).DoesNotContain("также вызывается");
+                    await Assert.That(source).DoesNotContain("is also called");
                 }
                 finally
                 {
@@ -440,8 +440,8 @@ public sealed partial class RecorderScenarioDestinationTests
                 await Assert.That(session.TrySetScenarioName(context.ScenarioName)).IsTrue();
                 await Assert.That(await session.RestoreAutosaveAsync()).IsTrue();
                 await Assert.That(overlay.MethodPickerContentForTesting).IsNull();
-                await Assert.That(MethodStepWarning(overlay, draftCalls[0].StepId)).Contains("также добавлен в шаге 2");
-                await Assert.That(MethodStepWarning(overlay, draftCalls[2].StepId)).Contains("Повторный вызов FromRoot()");
+                await Assert.That(MethodStepWarning(overlay, draftCalls[0].StepId)).Contains("also added in step 2");
+                await Assert.That(MethodStepWarning(overlay, draftCalls[2].StepId)).Contains("Repeated call to FromRoot()");
                 await Assert.That(session.PersistableStepCount).IsEqualTo(3);
             }
             finally

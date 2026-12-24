@@ -91,10 +91,13 @@ public sealed partial class DotnetDebugRecorderDesktopSmokeTests
         var save = FindElement(overlay, session, "SaveButton").AsButton();
         bool RecordingReady() => record is { Name: "Stop", IsEnabled: true };
         var (step, runButton) = AddMethodStep(session, overlay, method, 1, wait);
+        await Assert.That(runButton.Name).IsEqualTo("Run method");
+        await Assert.That(FindElement(overlay, session, "RecorderRunStatus_" + step).Name)
+            .Contains("Actions inside the method won’t be recorded.");
         await Assert.That(page.HistoryList.Items.Count).IsEqualTo(0);
         runButton.Invoke();
         UiWait.Until(() => overlay.FindFirstDescendant(conditions.ByAutomationId("RecorderRunStatus_" + step))?.Name,
-            text => text?.StartsWith("Выполнено", StringComparison.Ordinal) == true, wait, "Live execution did not complete.");
+            text => text?.StartsWith("Completed", StringComparison.Ordinal) == true, wait, "Live execution did not complete.");
 
         await Assert.That(app.Properties.NativeWindowHandle.Value).IsEqualTo(hwnd);
         var expected = $"GCD = {result}";
@@ -142,7 +145,7 @@ public sealed partial class DotnetDebugRecorderDesktopSmokeTests
     }
 
     private static async Task<(string Host, string Hash)> BuildIsolatedHost(TemporaryDirectory workspace, string project,
-        bool multiple = false, string? program = null)
+        bool multiple = false, string? program = null, string? destinations = null, string configuration = "Release")
     {
         var authoring = ResolveAuthoringProjectDirectory();
         CopyInteractiveAuthoringProject(authoring, project);
@@ -154,6 +157,7 @@ public sealed partial class DotnetDebugRecorderDesktopSmokeTests
         import.SetAttributeValue("Project", Path.GetFullPath(import.Attribute("Project")!.Value, authoring));
         import.Attribute("Condition")?.Remove();
         if (multiple) AddMethodDestinations(workspace, project, authoringXml, import.Attribute("Project")!.Value);
+        if (destinations != null) File.WriteAllText(Path.Combine(project, "Destinations.cs"), destinations);
         authoringXml.Save(authoringFile);
 
         var hostXml = XDocument.Load(Path.Combine(source, "DotnetDebug.RecorderHost.csproj"));
@@ -168,8 +172,13 @@ public sealed partial class DotnetDebugRecorderDesktopSmokeTests
         File.Copy(Path.Combine(project, "Directory.Build.props"), Path.Combine(host, "Directory.Build.props"));
         File.Copy(Path.Combine(project, "Directory.Packages.props"), Path.Combine(host, "Directory.Packages.props"));
         if (multiple) await RunToolAsync("dotnet", "build", project, "-c", "Debug", "-v:q");
-        await RunToolAsync("dotnet", "build", host, "-c", "Release", "-v:q");
-        var exe = Path.Combine(host, "bin", "Release", "net10.0-windows7.0", "DotnetDebug.RecorderHost.exe");
+        return await BuildAndDescribeHost(host, configuration);
+    }
+
+    private static async Task<(string Host, string Hash)> BuildAndDescribeHost(string host, string configuration)
+    {
+        await RunToolAsync("dotnet", "build", host, "-c", configuration, "-v:q");
+        var exe = Path.Combine(host, "bin", configuration, "net10.0-windows7.0", "DotnetDebug.RecorderHost.exe");
         return (exe, (await RunToolAsync(exe, "--describe")).Trim());
     }
 

@@ -54,6 +54,11 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        if (Environment.GetEnvironmentVariable("APPAUTOMATION_NATIVE_GRID_RUNTIME_FIXTURE") == "virtualized-search")
+        {
+            Content = VirtualizedSearchFixture.CreateContent();
+            return;
+        }
         if (Environment.GetEnvironmentVariable(LocalComboBoxFixture.EnvironmentVariable) == "1")
         {
             Content = LocalComboBoxFixture.CreateContent();

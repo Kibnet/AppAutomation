@@ -31,6 +31,9 @@ public sealed record UiControlDefinition(
     internal GridAutomationDefinition? StateGrid { get; init; }
     internal Type? ExistenceTargetType { get; init; }
 
+    internal VirtualizedSearchRule? VirtualizedSearch { get; init; }
+    internal VirtualizedLookup? Lookup { get; init; }
+
     // An immediate filter can use a selectable list without a pending checkbox transaction.
     internal bool IsImmediateFilterItems { get; init; }
 

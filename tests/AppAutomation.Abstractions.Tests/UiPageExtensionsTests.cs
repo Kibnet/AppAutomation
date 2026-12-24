@@ -932,6 +932,26 @@ public sealed class UiPageExtensionsTests
     }
 
     [Test]
+    [Arguments(0)]
+    [Arguments(-1)]
+    public async Task InvalidTimeoutPreservesWaitFailureContextWithoutVirtualization(int timeout)
+    {
+        var checkBox = new FakeCheckBoxControl("AgreeCheck") { IsChecked = false };
+        var page = new StatePage(new FakeResolver(("AgreeCheck", checkBox)));
+        async Task Check(string operation, Action action)
+        {
+            var failure = Assert.Throws<UiOperationException>(action);
+            await Assert.That(failure.InnerException).IsTypeOf<ArgumentOutOfRangeException>();
+            await Assert.That(failure.FailureContext.OperationName).IsEqualTo(operation);
+        }
+        await Check("WaitUntilExists", () => page.WaitUntilExists(p => p.AgreeCheck, true, timeout));
+        await Check("WaitUntilIsEnabled", () => page.WaitUntilIsEnabled(p => p.AgreeCheck, true, timeout));
+        await Check("WaitUntilIsChecked", () => page.WaitUntilIsChecked(p => p.AgreeCheck, true, timeout));
+        await Check("SetChecked", () => page.SetChecked(p => p.AgreeCheck, true, timeout));
+        await Assert.That(checkBox.IsChecked).IsFalse();
+    }
+
+    [Test]
     public async Task WaitUntilIsChecked_ThrowsUiOperationException_WithFailureContext()
     {
         var checkBox = new FakeCheckBoxControl("AgreeCheck") { IsChecked = false };

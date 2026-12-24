@@ -53,7 +53,7 @@ public sealed partial class DotnetDebugRecorderDesktopSmokeTests
             await Assert.That((await File.ReadAllTextAsync(file)).Split(marker).Length).IsEqualTo(count);
             run.Invoke();
             UiWait.Until(() => overlay.FindFirstDescendant(conditions.ByAutomationId("RecorderRunStatus_" + step))?.Name,
-                text => text?.StartsWith("Метод завершился с ошибкой", StringComparison.Ordinal) == true,
+                text => text?.StartsWith("Method failed.", StringComparison.Ordinal) == true,
                 wait, $"Expected a failure for {method}.");
             var log = await File.ReadAllTextAsync(file);
             var entries = log.Split(marker);

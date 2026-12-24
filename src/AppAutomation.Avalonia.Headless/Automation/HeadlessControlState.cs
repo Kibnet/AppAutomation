@@ -15,7 +15,8 @@ public sealed partial class HeadlessControlResolver
             var window = _window.Native;
             void VerifyWindow()
             {
-                if (request.IsExistence && (!window.IsVisible || !window.IsAttachedToVisualTree()))
+                if ((request.IsExistence || definition.StateSource is { OnElement: true })
+                    && (!window.IsVisible || !window.IsAttachedToVisualTree()))
                     throw new InvalidOperationException("The search window is not available.");
             }
 
@@ -89,16 +90,18 @@ public sealed partial class HeadlessControlResolver
         && root.GetVisualDescendants().OfType<Control>().Any(row =>
             IsVisualGridRow(AutomationProperties.GetAutomationId(row), id + "_Row"));
 
-    private IEnumerable<Control> StateElements(Control parent, string locator, UiLocatorKind kind)
+    private IEnumerable<Control> StateElements(Control parent, string locator, UiLocatorKind kind, bool includeName = false)
     {
         // Unlike interaction lookups, include hidden visuals but not detached template or popup content.
         var condition = CreateCondition(locator, kind);
-        return parent.GetVisualDescendants().OfType<Control>().Prepend(parent).Where(condition.Match);
+        var name = includeName && kind != UiLocatorKind.Name ? _conditionFactory.ByName(locator) : null;
+        return parent.GetVisualDescendants().OfType<Control>().Prepend(parent)
+            .Where(control => condition.Match(control) || name?.Match(control) == true);
     }
 
-    private Control? FindStateElement(Control parent, string locator, UiLocatorKind kind, bool _)
+    private Control? FindStateElement(Control parent, string locator, UiLocatorKind kind, bool includeName)
     {
-        var matches = StateElements(parent, locator, kind).Take(2).ToArray();
+        var matches = StateElements(parent, locator, kind, includeName).Take(2).ToArray();
         if (matches.Length > 1)
             throw new InvalidOperationException($"Ambiguous state target '{locator}' in the current scope.");
         return matches.SingleOrDefault();

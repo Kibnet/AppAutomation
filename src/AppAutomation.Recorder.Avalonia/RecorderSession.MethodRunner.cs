@@ -26,26 +26,26 @@ internal sealed partial class RecorderSession
 
     internal string? RunBlockedReason(Guid id)
     {
-        if (_methodRunner is null) return "Только при запуске теста: не подключён исполнитель.";
-        if (_registeredMethods is null) return "Читаю список разрешённых методов…";
-        if (_registeredMethods.Count == 0) return "Проверьте сборку и настройки исполнителя.";
+        if (_methodRunner is null) return "This method will run only during the test. No method runner is configured.";
+        if (_registeredMethods is null) return "Loading allowed methods…";
+        if (_registeredMethods.Count == 0) return "Check the method runner build and settings.";
         if (_journal.IndexOf(id) is not (>= 0 and var index)
             || Steps[index] is not { ActionKind: RecordedActionKind.CallMethod, IsIgnored: false, CanPersist: true,
                 MethodCall: { IsWellFormed: true } method })
-            return "Шаг недоступен для выполнения.";
+            return "This step can’t run.";
         if (!MatchesMethodDestination(method) || !_registeredMethods.Contains(method))
-            return "Метод доступен только при запуске теста.";
-        if (State != RecorderSessionState.Recording) return "Сначала начните запись.";
+            return "This method can run only during the test.";
+        if (State != RecorderSessionState.Recording) return "Start recording first.";
         return MethodCallBlockedReason;
     }
 
     internal string? RunWarning(Guid id)
     {
         var warnings = new List<string>();
-        if (_invokedMethods.Contains(id)) warnings.Add("Этот шаг уже запускался.");
+        if (_invokedMethods.Contains(id)) warnings.Add("This step has already run.");
         if (Steps.Skip(_journal.IndexOf(id) + 1).Any(step => !step.IsIgnored))
-            warnings.Add("Ниже есть другие шаги. Выполнится только этот метод на текущем экране.");
-        if (IsMediaVideoRecording) warnings.Add("Видеозапись продолжится, в неё может попасть ввод.");
+            warnings.Add("Only this method will run on the current screen. The steps below won’t run.");
+        if (IsMediaVideoRecording) warnings.Add("Video recording will continue and may capture what you type.");
         return warnings.Count == 0 ? null : string.Join(" ", warnings);
     }
 
@@ -63,7 +63,7 @@ internal sealed partial class RecorderSession
         if (!AwaitingMethodResume || _isDisposed || State != RecorderSessionState.Recording) return;
         ResetMethodStatus();
         ResetMethodInput();
-        SetStatus("Запись продолжается.", RecorderValidationStatus.Valid);
+        SetStatus("Recording resumed.", RecorderValidationStatus.Valid);
         RequestAutosaveIfRecording();
     }
 
@@ -95,7 +95,7 @@ internal sealed partial class RecorderSession
         var method = Steps[_journal.IndexOf(id)].MethodCall!;
         if (!TryCompleteInputBeforeMethod(out var error) || MethodCallJournalRevision != revision)
         {
-            SetStatus(error ?? "Записано предыдущее действие. Проверьте порядок шагов.", RecorderValidationStatus.Warning);
+            SetStatus(error ?? "The previous action was recorded. Check the step order.", RecorderValidationStatus.Warning);
             return;
         }
 
@@ -109,7 +109,7 @@ internal sealed partial class RecorderSession
         try
         {
             ResetMethodInput();
-            MethodRunStatus = "Выполняется… Запись действий приостановлена.";
+            MethodRunStatus = "Running… Step recording is paused.";
             NotifySessionChanged();
             var handle = GetMediaHandle(_window);
             var prepared = false;
@@ -181,11 +181,11 @@ internal sealed partial class RecorderSession
         }
         MethodRunStatus = result switch
         {
-            MethodRunResult.Completed => "Выполнено · Запись продолжается.",
-            MethodRunResult.Failed => "Метод завершился с ошибкой. Проверьте состояние окна.",
-            MethodRunResult.Cancelled => "Выполнение прервано. Проверьте состояние окна.",
-            MethodRunResult.Unknown => "Результат неизвестен. Запись остановлена. Проверьте окно и состояние ввода.",
-            _ => "Не запущено. Проверьте окно, назначение и актуальность сборки."
+            MethodRunResult.Completed => "Completed. Recording resumed.",
+            MethodRunResult.Failed => "Method failed. Check the application window.",
+            MethodRunResult.Cancelled => "Run canceled. Check the application window.",
+            MethodRunResult.Unknown => "The result is unknown. Recording stopped. Check the window and input state.",
+            _ => "Couldn’t start the method. Check the window, destination and build."
         };
         SetStatus(MethodRunStatus, result == MethodRunResult.Completed ? RecorderValidationStatus.Valid : RecorderValidationStatus.Warning);
 

@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Linq;
 using AppAutomation.Abstractions;
+using AppAutomation.Recorder.Avalonia;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
@@ -41,11 +43,10 @@ public static partial class GridPresentationFixture
         new() { Area = "west", Code = "B", Unit = "kg", Volume = 17 }
     ];
 
-    private static Action AddStateControls(StackPanel root, DataGridControl grid, bool objectKeys,
+    private static Action AddStateControls(StackPanel root, DataGridControl grid, bool objectKeys, bool onElement,
         Action<string, Action> addButton)
     {
         Mark(root, "StateScope");
-        var status = Mark(new TextBlock { Text = "State" }, "StateStatus");
         var audit = Mark(new TextBlock { Width = 620, HorizontalAlignment = HorizontalAlignment.Left }, "StateAudit");
         var save = Mark(new Button { Content = "Save", IsVisible = false, IsEnabled = false }, "StateSave");
         var input = Mark(new TextBox { Width = 96, Text = "Sample" }, "StateInput");
@@ -81,10 +82,11 @@ public static partial class GridPresentationFixture
         root.Children[root.Children.IndexOf(grid)] = tables;
         tables.Children.Add(grid);
         tables.Children.Add(other);
-        root.Children.Add(new StackPanel
+        var actions = new StackPanel
         {
-            Orientation = Orientation.Horizontal, Spacing = 8, Children = { status, panel, save, viewport }
-        });
+            Orientation = Orientation.Horizontal, Spacing = 8, Children = { panel, save, viewport }
+        };
+        root.Children.Add(actions);
         root.Children.Add(audit);
 
         var attempts = 0;
@@ -158,7 +160,36 @@ public static partial class GridPresentationFixture
         addButton("ConflictState", () => publication = "conflict");
         addButton("ReadyState", () => publication = "ready");
         addButton("DuplicateInput", () => panel.Children.Add(Mark(new TextBox(), "StateInput")));
-        addButton("DetachState", () => ((StackPanel)status.Parent!).Children.Remove(status));
+        if (onElement)
+        {
+            var tab = Mark(new TabItem { Header = "Card" }, "StateCard");
+            // Until the card closes, its name collides with the state panel's ID.
+            AutomationProperties.SetName(tab, "StateScope");
+            var tabs = new TabControl { Items = { new TabItem { Header = "Home" }, tab }, SelectedIndex = 0 };
+            actions.Children.Add(tabs);
+            addButton("CloseCard", () => tabs.Items.Remove(tab));
+            var binding = UiStatePublisher.Attach(root,
+                // A populated source needs its first view; an explicitly empty result has a valid schema too.
+                isReady: () => publication != "pending" &&
+                    (grid.VisibleRowCount > 0 || grid.ItemsSource is System.Collections.ICollection { Count: 0 }),
+                read: () =>
+                {
+                    var facts = ReadFacts();
+                    facts.Add(tabs.Items.Contains(tab)
+                        ? UiStateFact.Visible("StateCard", tab.IsEffectivelyVisible, UiControlType.TabItem)
+                        : UiStateFact.Absent("StateCard", UiControlType.TabItem));
+                    return facts;
+                },
+                watch: w => w.Observe(grid, unit, volume, panel, save)
+                    .ObserveCollection(() => grid.Columns)
+                    .ObserveCollection(() => grid.ItemsSource as INotifyCollectionChanged)
+                    .ObserveCollection(() => tabs.Items));
+            return binding.Invalidate;
+        }
+
+        var status = Mark(new TextBlock { Text = "State" }, "StateStatus");
+        actions.Children.Insert(0, status);
+        addButton("DetachState", () => actions.Children.Remove(status));
         // The grid attaches before it has populated its first view. Do not mark an empty snapshot ready.
         grid.LayoutUpdated += PublishInitialView;
         return Publish;
@@ -171,6 +202,13 @@ public static partial class GridPresentationFixture
         }
 
         void Publish()
+        {
+            var snapshot = new UiStateSnapshot("StateScope", instanceId, ++revision, publication != "pending", ReadFacts().ToArray());
+            AutomationProperties.SetItemStatus(root, snapshot.Stamp);
+            if (publication != "stale") AutomationProperties.SetItemStatus(status, snapshot.ToAutomationValue());
+        }
+
+        List<UiStateFact> ReadFacts()
         {
             var facts = new List<UiStateFact>();
             void PublishVisibility(Control target, UiControlType type) =>
@@ -198,9 +236,7 @@ public static partial class GridPresentationFixture
                     facts.Add(UiStateFact.Cell("PresentationGrid", key, column.FieldName!,
                         IsReadOnly(group.First(), column), group.Count()));
             }
-            var snapshot = new UiStateSnapshot("StateScope", instanceId, ++revision, publication != "pending", facts.ToArray());
-            AutomationProperties.SetItemStatus(root, snapshot.Stamp);
-            if (publication != "stale") AutomationProperties.SetItemStatus(status, snapshot.ToAutomationValue());
+            return facts;
         }
 
         static T Mark<T>(T control, string id) where T : Control
