@@ -224,10 +224,10 @@ public sealed partial class RecorderScenarioDestinationTests
                 session.ResumeAfterMethod();
             }
             await Assert.That(session.State).IsEqualTo(RecorderSessionState.Off);
-            await Assert.That(session.LatestStatus).Contains("Результат неизвестен");
+            await Assert.That(session.LatestStatus).Contains("The result is unknown");
             session.Start();
             await Assert.That(session.MethodRunStatus).IsNull();
-            await Assert.That(session.RunWarning(id)).Contains("уже запускался");
+            await Assert.That(session.RunWarning(id)).Contains("has already run");
             await Assert.That(runner.Calls).IsEqualTo(3);
             await Assert.That(session.StepCount).IsEqualTo(2);
             return true;

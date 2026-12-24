@@ -30,7 +30,7 @@ internal sealed partial class RecorderOverlay
         var blocked = session.MethodCallBlockedReason;
         _callMethodButton.IsVisible = session.HasAuthoringProject;
         _callMethodButton.IsEnabled = blocked is null && _activeStepEditDraft is null && _dragStepId is null;
-        ToolTip.SetTip(_callMethodButton, blocked ?? "Добавить вызов метода следующим шагом.");
+        ToolTip.SetTip(_callMethodButton, blocked ?? "Add a method call as the next step.");
         if (_methodPicker is { } picker)
         {
             if (!ReferenceEquals(picker.Session, session) || picker.Target != session.MethodCallTarget)
@@ -49,13 +49,13 @@ internal sealed partial class RecorderOverlay
             || _activeStepEditDraft is not null || _dragStepId is not null) return;
         if (_methodPicker is { } previous) CloseMethodPicker(previous, restoreFocus: false);
 
-        var search = new TextBox { PlaceholderText = "Поиск по методу или классу" };
+        var search = new TextBox { PlaceholderText = "Search by method or class" };
         var results = new ListBox { MaxHeight = 210, IsVisible = false };
-        var title = new TextBlock { Text = "Вызвать метод…", FontWeight = FontWeight.SemiBold };
-        var status = new TextBlock { Text = "Читаю методы выбранного класса…", TextWrapping = TextWrapping.Wrap };
+        var title = new TextBlock { Text = "Call method…", FontWeight = FontWeight.SemiBold };
+        var status = new TextBlock { Text = "Loading methods for the selected class…", TextWrapping = TextWrapping.Wrap };
         var hint = new TextBlock
         {
-            Text = "Выбор добавит шаг без выполнения. Запустить разрешённый метод можно в списке шагов.",
+            Text = "Selecting a method adds a step without running it. Use Run in Recorded Steps to execute an allowed method.",
             Foreground = GetBrush("RecorderMuted"),
             TextWrapping = TextWrapping.Wrap
         };
@@ -136,7 +136,7 @@ internal sealed partial class RecorderOverlay
         session.RememberMethodChoicesForJournal(catalog.Choices);
         if (session.StepCount > 1 && _activeStepEditDraft is null && _dragStepId is null) RenderStepJournal();
 
-        if (catalog.ScenarioDisplayName.Length > 0) title.Text = $"Вызвать метод… · {catalog.ScenarioDisplayName}";
+        if (catalog.ScenarioDisplayName.Length > 0) title.Text = $"Call method… · {catalog.ScenarioDisplayName}";
         if (catalog.Error is { } loadError)
         {
             status.Text = loadError;
@@ -144,7 +144,7 @@ internal sealed partial class RecorderOverlay
         }
         if (catalog.Choices.Count == 0)
         {
-            status.Text = "В этом классе нет доступных методов без параметров.";
+            status.Text = "No methods without parameters are available for this class.";
             return;
         }
 
@@ -185,7 +185,7 @@ internal sealed partial class RecorderOverlay
                 : Array.FindIndex(rows, row => row.Tag is RecorderMethodChoice choice && choice.Reference == selection);
             results.IsVisible = rows.Length > 0;
             status.IsVisible = rows.Length == 0;
-            status.Text = "По этому запросу ничего не найдено.";
+            status.Text = "No matching methods.";
         }
 
         picker.RefreshHints = () =>
@@ -210,18 +210,18 @@ internal sealed partial class RecorderOverlay
         foreach (var call in calls)
         {
             positions.TryAdd(call.Reference, call.StepNumber);
-            hints.TryAdd(call.Reference, $"Уже добавлен: шаг {call.StepNumber}");
+            hints.TryAdd(call.Reference, $"Already added: step {call.StepNumber}");
         }
 
         foreach (var call in calls)
             if (catalog.TryGetValue(call.Reference, out var choice))
                 foreach (var direct in choice.DirectCalls)
-                    hints.TryAdd(direct, $"Входит в шаг {call.StepNumber}: {choice.Name}()");
+                    hints.TryAdd(direct, $"Called by step {call.StepNumber}: {choice.Name}()");
 
         foreach (var choice in choices)
             foreach (var direct in choice.DirectCalls)
                 if (positions.TryGetValue(direct, out var stepNumber))
-                    hints.TryAdd(choice.Reference, $"Повторит вызов из шага {stepNumber}: {direct.Name}()");
+                    hints.TryAdd(choice.Reference, $"Repeats the call in step {stepNumber}: {direct.Name}()");
         return hints;
     }
 
@@ -238,9 +238,9 @@ internal sealed partial class RecorderOverlay
             if (steps.Length == 0) continue;
             if (steps.Length > 1)
             {
-                Warn(steps[0], $"Повторный вызов {choice.Name}(): он есть и в шаге {steps[1]}.");
+                Warn(steps[0], $"Repeated call to {choice.Name}(): also in step {steps[1]}.");
                 foreach (var step in steps.Skip(1))
-                    Warn(step, $"Повторный вызов {choice.Name}(): он есть и в шаге {steps[0]}.");
+                    Warn(step, $"Repeated call to {choice.Name}(): also in step {steps[0]}.");
             }
 
             foreach (var direct in choice.DirectCalls)
@@ -249,9 +249,9 @@ internal sealed partial class RecorderOverlay
                 var separateSteps = stepNumbers[direct].ToArray();
                 if (separateSteps.Length == 0) continue;
                 foreach (var step in steps)
-                    Warn(step, $"Вызывает {direct.Name}(), который также добавлен в шаге {separateSteps[0]}.");
+                    Warn(step, $"Calls {direct.Name}(), also added in step {separateSteps[0]}.");
                 foreach (var step in separateSteps)
-                    Warn(step, $"{direct.Name}() также вызывается внутри шага {steps[0]}: {choice.Name}().");
+                    Warn(step, $"{direct.Name}() is also called by step {steps[0]}: {choice.Name}().");
             }
         }
         return warnings;

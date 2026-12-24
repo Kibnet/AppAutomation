@@ -33,7 +33,7 @@ public sealed class RecorderMethodHost<TScenario> where TScenario : class, new()
     public Task<int> RunAsync(string[] args) => _host.RunAsync(args);
 }
 
-/// <summary>One trusted executable for explicitly registered destinations in one authoring project.</summary>
+/// <summary>One trusted executable for registered destinations in one authoring project.</summary>
 public sealed class RecorderMethodHost
 {
     private sealed record Target(Type Implementation, Func<DesktopAppSession, BorrowedWindowScope, Invocation, Task> Invoke);
@@ -52,12 +52,78 @@ public sealed class RecorderMethodHost
         ArgumentNullException.ThrowIfNull(scenarioType);
         ArgumentNullException.ThrowIfNull(withPage);
         RequireAncestor(typeof(TScenario), scenarioType);
-        if (_targets.Count > 0 && _targets.Keys.First().Assembly != scenarioType.Assembly)
-            throw new ArgumentException("All destinations must belong to one authoring assembly.", nameof(scenarioType));
-        ReadInputs(scenarioType.Assembly);
-        _targets.Add(scenarioType, new(typeof(TScenario),
-            (desktop, scope, method) => InvokeAsync(desktop, scope, method, withPage)));
+        RegisterTargets(new Dictionary<Type, Target>
+        {
+            [scenarioType] = new(typeof(TScenario),
+                (desktop, scope, method) => InvokeAsync(desktop, scope, method, new TScenario(), withPage))
+        });
         return this;
+    }
+
+    /// <summary>
+    /// Discover concrete adapters in one explicitly trusted runtime assembly. Their immediate base
+    /// is the authoring destination; only helpers granted by RecorderMethod or Allow are callable.
+    /// </summary>
+    public RecorderMethodHost RegisterScenarios<TBase>(Assembly assembly,
+        Func<TBase, DesktopAppSession, Func<Task>, Task> withPage) where TBase : class
+    {
+        ArgumentNullException.ThrowIfNull(assembly);
+        ArgumentNullException.ThrowIfNull(withPage);
+        return RegisterScenarios(assembly.GetTypes().Where(IsAdapter<TBase>), withPage);
+    }
+
+    /// <summary>
+    /// Register a subset of the adapters in one trusted runtime assembly. Every adapter must have
+    /// a public, side-effect-free parameterless constructor. Instances are created only on invoke.
+    /// </summary>
+    public RecorderMethodHost RegisterScenarios<TBase>(IEnumerable<Type> implementations,
+        Func<TBase, DesktopAppSession, Func<Task>, Task> withPage) where TBase : class
+    {
+        ArgumentNullException.ThrowIfNull(implementations);
+        ArgumentNullException.ThrowIfNull(withPage);
+        var types = implementations.Distinct().OrderBy(type => type?.FullName, StringComparer.Ordinal).ToArray();
+        if (types.Length == 0 || !types.All(IsAdapter<TBase>))
+            throw new ArgumentException("Expected concrete adapters with an immediate authoring destination.", nameof(implementations));
+
+        var assembly = types[0].Assembly;
+        if (types.Any(type => type.Assembly != assembly))
+            throw new ArgumentException("All adapters must belong to the same runtime assembly.", nameof(implementations));
+        if (assembly.IsDynamic || !RecorderRunManifest.RuntimeFiles(Environment.ProcessPath!)
+                .Contains(assembly.Location, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidDataException("The adapter assembly is not part of the recorder host runtime.");
+        if (assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration !=
+            typeof(TBase).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration)
+            throw new InvalidDataException("The adapters and authoring project need the same build configuration.");
+
+        var targets = new Dictionary<Type, Target>();
+        foreach (var type in types)
+        {
+            var destination = Definition(type.BaseType!);
+            if (!targets.TryAdd(destination, new Target(type, (desktop, scope, method) =>
+                    InvokeAsync(desktop, scope, method, (TBase)Activator.CreateInstance(type)!, withPage))))
+                throw new ArgumentException($"Multiple adapters for {destination}.", nameof(implementations));
+        }
+        RegisterTargets(targets);
+        return this;
+    }
+
+    private static bool IsAdapter<TBase>(Type? type) =>
+        type is { IsClass: true, IsAbstract: false, ContainsGenericParameters: false, BaseType: { } parent }
+        && typeof(TBase).IsClass && typeof(TBase).IsAssignableFrom(parent)
+        && parent.Assembly == typeof(TBase).Assembly && type.GetConstructor(Type.EmptyTypes) != null;
+
+    private void RegisterTargets(Dictionary<Type, Target> targets)
+    {
+        // Validate the entire batch before making any of the destinations available.
+        var assembly = targets.Keys.First().Assembly;
+        if (_targets.Count > 0 && _targets.Keys.First().Assembly != assembly)
+            throw new ArgumentException("All destinations must belong to one authoring assembly.", nameof(targets));
+        foreach (var destination in targets.Keys)
+            if (_targets.ContainsKey(destination))
+                throw new ArgumentException($"Duplicate registration for {destination}.", nameof(targets));
+        ReadInputs(assembly);
+        foreach (var (destination, target) in targets)
+            _targets.Add(destination, target);
     }
 
     /// <summary>Allow one declared, non-virtual void/Task helper for every registered destination that inherits it.</summary>
@@ -231,9 +297,8 @@ public sealed class RecorderMethodHost
     }
 
     private static async Task InvokeAsync<TScenario>(DesktopAppSession desktop, BorrowedWindowScope scope, Invocation invocation,
-        Func<TScenario, DesktopAppSession, Func<Task>, Task> withPage) where TScenario : class, new()
+        TScenario scenario, Func<TScenario, DesktopAppSession, Func<Task>, Task> withPage) where TScenario : class
     {
-        var scenario = new TScenario();
         await withPage(scenario, desktop, () =>
         {
             scope.Verify();

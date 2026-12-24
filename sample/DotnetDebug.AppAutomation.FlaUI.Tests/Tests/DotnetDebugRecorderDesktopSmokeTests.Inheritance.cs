@@ -162,12 +162,27 @@ public sealed partial class DotnetDebugRecorderDesktopSmokeTests
 
     [Test]
     [NotInParallel(DesktopUiConstraint)]
-    public async Task RecorderRunsInheritedMethodsAfterSwitchingDestinationsInOneWindow()
+    public Task RecorderRunsInheritedMethodsAfterSwitchingDestinationsInOneWindow() =>
+        RunInheritedMethodsInOneWindow(automatic: false, "Release");
+
+    [Test]
+    [Arguments("Debug")]
+    [Arguments("Release")]
+    [NotInParallel(DesktopUiConstraint)]
+    public Task RecorderRunsDiscoveredMethodsAfterSwitchingDestinationsInOneWindow(string configuration) =>
+        RunInheritedMethodsInOneWindow(automatic: true, configuration);
+
+    private static async Task RunInheritedMethodsInOneWindow(bool automatic, string configuration)
     {
         DesktopUiAvailabilityGuard.SkipIfUnavailable();
         using var workspace = TemporaryDirectory.Create("RecorderSwitch");
         var project = workspace.CreateDirectory("Authoring");
-        var (host, fingerprint) = await BuildIsolatedHost(workspace, project, multiple: true);
+        var (host, fingerprint) = automatic
+            ? await BuildIsolatedHost(workspace, project, program: DiscoveredHost, destinations: DiscoveryDestinations,
+                configuration: configuration)
+            : await BuildIsolatedHost(workspace, project, multiple: true);
+        var manifest = RecorderRunManifest.Load(host, fingerprint);
+        await Assert.That(manifest.Configuration).IsEqualTo(configuration);
         var output = Path.Combine(project, "Recorded");
         var options = CreateInteractiveRecorderLaunchOptions(project, output);
         var environment = (Dictionary<string, string?>)options.EnvironmentVariables;
@@ -216,7 +231,7 @@ public sealed partial class DotnetDebugRecorderDesktopSmokeTests
             await Assert.That(source.Split("OpenWorkspace();").Length).IsEqualTo(2);
             await Assert.That(source).DoesNotContain("CalculateButton");
             await Assert.That(source).Contains("7 5");
-            await RunToolAsync("dotnet", "build", project, "-c", "Release", "--no-restore", "-v:q");
+            await RunToolAsync("dotnet", "build", project, "-c", configuration, "--no-restore", "-v:q");
         }
     }
 
@@ -272,14 +287,16 @@ public sealed partial class DotnetDebugRecorderDesktopSmokeTests
             """);
     }
 
-    private const string MultipleDestinationHost = """
+    private const string HostUsings = """
         using AppAutomation.Abstractions;
         using AppAutomation.FlaUI;
         using AppAutomation.FlaUI.Session;
         using DotnetDebug.AppAutomation.Authoring.Tests.Live;
         using DotnetDebug.AppAutomation.FlaUI.Tests.Tests.UIAutomationTests;
         using Sample;
+        """;
 
+    private const string MultipleDestinationHost = HostUsings + """
         return await new RecorderMethodHost()
             .Allow(typeof(CommonBase<,>), "OpenWorkspace")
             .Register<CreateTests<int, string>>(typeof(CreateTests<,>), (s,d,f) => WithPage(s,d,f,10))
@@ -289,6 +306,14 @@ public sealed partial class DotnetDebugRecorderDesktopSmokeTests
             .Allow(typeof(CommonBase<,>), "OpenWorkspace")
             .RunAsync(args);
 
+        """ + BorrowedPageFactory + """
+        sealed class LiveUpdate : UpdateTests<int, string>
+        {
+            public new void OpenWorkspace() => throw new InvalidOperationException("Not the recorded helper.");
+        }
+        """;
+
+    private const string BorrowedPageFactory = """
         static Task WithPage<T,U>(CommonBase<T,U> scenario, DesktopAppSession desktop, Func<Task> invoke, int offset)
         {
             var page = MainWindowFlaUiPageFactory.Create(desktop);
@@ -303,9 +328,5 @@ public sealed partial class DotnetDebugRecorderDesktopSmokeTests
             return invoke();
         }
 
-        sealed class LiveUpdate : UpdateTests<int, string>
-        {
-            public new void OpenWorkspace() => throw new InvalidOperationException("Not the recorded helper.");
-        }
         """;
 }
